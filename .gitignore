@@ -1,0 +1,17 @@
+__pycache__/
+.idea/
+.vs/
+docs/
+output/
+nuitka/
+wiki/
+old/
+dist/
+test/
+data/
+environment/
+
+*.exe
+*.bat
+*.sh
+*.json
