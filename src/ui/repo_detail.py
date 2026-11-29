@@ -7,6 +7,7 @@ Licensed under the GNU General Public License v3.0.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from pathlib import Path
@@ -15,7 +16,8 @@ from PySide6.QtCore import (
     QEvent, QPointF, QProcess, QRect, QRectF, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut,
+    QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
@@ -194,12 +196,31 @@ class MiniButton(QWidget):
         p.end()
 
 
+def _star_path(rect: QRectF) -> QPainterPath:
+    """在 rect 内画五角星，用于标记默认推送远程。"""
+    cx, cy = rect.center().x(), rect.center().y()
+    outer = rect.width() / 2
+    inner = outer * 0.45
+    path = QPainterPath()
+    for i in range(10):
+        r = outer if i % 2 == 0 else inner
+        a = -math.pi / 2 + i * math.pi / 5
+        pt = QPointF(cx + r * math.cos(a), cy + r * math.sin(a))
+        if i == 0:
+            path.moveTo(pt)
+        else:
+            path.lineTo(pt)
+    path.closeSubpath()
+    return path
+
+
 class RemoteRow(QWidget):
     """一行远程仓库：目标圆点 + 名称/地址 + 状态 + 抓取/推送/拉取/编辑/删除。"""
 
     H = 62
 
     target_toggled = Signal(str)
+    default_requested = Signal(str)
     fetch_requested = Signal(str)
     push_requested = Signal(str)
     pull_requested = Signal(str)
@@ -209,12 +230,14 @@ class RemoteRow(QWidget):
     _BUTTON_ORDER = ("fetch", "push", "pull", "edit", "remove")
 
     def __init__(self, name: str, url: str, status: str, status_color: QColor,
-                 target: bool, parent=None):
+                 target: bool, is_default: bool = False, parent=None):
         super().__init__(parent)
         self.name, self.url = name, url
         self.status, self.status_color = status, status_color
         self.target = target
+        self.is_default = is_default
         self._hover = False
+        self._hover_star = False
         self._busy = False
         self._buttons: dict[str, MiniButton] = {
             "fetch": MiniButton(tr("抓取"), parent=self),
@@ -231,12 +254,21 @@ class RemoteRow(QWidget):
         self._buttons["remove"].clicked.connect(lambda: self.remove_requested.emit(self.name))
         self.setFixedHeight(self.H)
         self.setMouseTracking(True)
-        self.setToolTip(f"{name}：{url}")
+        self._sync_tooltip()
 
     H_LABELS = {
         "fetch": "抓取", "push": "推送", "pull": "拉取",
         "edit": "编辑", "remove": "删除",
     }
+
+    def _sync_tooltip(self):
+        tip = f"{self.name}：{self.url}"
+        tip += "\n" + tr("点击条目加入或移出批量推送目标")
+        if self.is_default:
+            tip += "\n" + tr("默认推送远程（点击星标可取消）")
+        else:
+            tip += "\n" + tr("点击星标设为默认推送远程")
+        self.setToolTip(tip)
 
     def retranslate_tips(self):
         """更新按钮提示；按钮文字在 retranslate 里更新。"""
@@ -251,7 +283,7 @@ class RemoteRow(QWidget):
         for key, label in self.H_LABELS.items():
             self._buttons[key].set_text(tr(label))
         self.retranslate_tips()
-        self.setToolTip(f"{self.name}：{self.url}")
+        self._sync_tooltip()
         self._place_buttons()
 
     # ---------- 状态 ----------
@@ -259,9 +291,15 @@ class RemoteRow(QWidget):
         self.target = target
         self.update()
 
+    def set_default(self, is_default: bool):
+        self.is_default = is_default
+        self._sync_tooltip()
+        self.update()
+
     def set_busy(self, busy: bool):
         self._busy = busy
         self._hover = False
+        self._hover_star = False
         for btn in self._buttons.values():
             btn.set_enabled(not busy)
         self.setCursor(Qt.ArrowCursor)
@@ -271,26 +309,44 @@ class RemoteRow(QWidget):
         self._buttons["remove"].set_armed(armed)
 
     # ---------- 交互 ----------
-    def _target_rect(self) -> QRectF:
-        return QRectF(10, (self.height() - 30) / 2, 32, 30)
+    def _star_rect(self) -> QRectF:
+        """默认推送远程星标：放在远程名称前，作为条目身份标识。"""
+        return QRectF(14, (self.height() - 16) / 2, 16, 16)
+
+    def _content_right(self) -> float:
+        """名称/地址/状态的右边界：贴在一排操作按钮左侧。"""
+        right = self._buttons["fetch"].x() - 10
+        if right <= 46:
+            # 首次布局前还没有按钮几何，先按右对齐估算，避免文字画到按钮上
+            right = self.width() - 260
+        return right
 
     def mouseMoveEvent(self, e):
-        hot = not self._busy and self._target_rect().contains(e.position())
-        self.setCursor(Qt.PointingHandCursor if hot else Qt.ArrowCursor)
-        if hot != self._hover:
-            self._hover = hot
+        hot_star = not self._busy and self._star_rect().contains(e.position())
+        self.setCursor(Qt.ArrowCursor if self._busy else Qt.PointingHandCursor)
+        changed = False
+        if hot_star != self._hover_star:
+            self._hover_star = hot_star
+            changed = True
+        if not self._hover:
+            self._hover = True
+            changed = True
+        if changed:
             self.update()
         super().mouseMoveEvent(e)
 
     def leaveEvent(self, e):
         self._hover = False
+        self._hover_star = False
         self.update()
         super().leaveEvent(e)
 
     def mouseReleaseEvent(self, e):
-        if (not self._busy and e.button() == Qt.LeftButton
-                and self._target_rect().contains(e.position())):
-            self.target_toggled.emit(self.name)
+        if not self._busy and e.button() == Qt.LeftButton:
+            if self._star_rect().contains(e.position()):
+                self.default_requested.emit(self.name)
+            else:
+                self.target_toggled.emit(self.name)
         super().mouseReleaseEvent(e)
 
     # ---------- 绘制 ----------
@@ -301,40 +357,32 @@ class RemoteRow(QWidget):
             p.setOpacity(0.55)
         dark = _is_dark(self)
         w, h = self.width(), self.height()
-
-        if self._hover:
-            p.setPen(Qt.NoPen)
-            p.setBrush(theme.st("nav_hover", dark))
-            p.drawRoundedRect(QRectF(6, 2, w - 12, h - 4), 8, 8)
-
-        # 批量推送目标圆点
         accent = theme.st("accent", dark)
-        circle = QRectF(18, h / 2 - 8, 16, 16)
+
+        # 选中条目的淡淡高亮：与推送页分类行一致，左右顶头的方角
         if self.target:
             p.setPen(Qt.NoPen)
-            p.setBrush(accent)
-            p.drawEllipse(circle)
-            p.setPen(QPen(QColor("#ffffff"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawLine(QPointF(22, h / 2), QPointF(25, h / 2 + 3))
-            p.drawLine(QPointF(25, h / 2 + 3), QPointF(30, h / 2 - 4))
-        else:
-            border = QColor(theme.st("sub_text", dark))
-            border.setAlpha(150)
-            p.setPen(QPen(border, 1.2))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(circle)
+            bg = QColor(accent)
+            bg.setAlpha(26 if dark else 14)
+            p.setBrush(bg)
+            p.drawRect(0, 0, w, h)
+            # 左侧绿色指示条上下顶格
+            p.setBrush(_GREEN)
+            p.drawRect(0, 0, 3, h)
+        elif self._hover:
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.st("nav_hover", dark))
+            p.drawRect(0, 0, w, h)
 
-        # 名称与地址
-        left = 46
-        right = self._buttons["fetch"].x() - 10
-        if right <= left:
-            # 首次布局前还没有按钮几何，先按右对齐估算，避免文字画到按钮上
-            right = w - 260
+        # 名称与地址（星标位于名称前，右侧预留状态列）
+        left = 44
+        right = self._content_right()
+        name_w = max(0, right - left - 96)
         p.setFont(self._name_font())
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(left, 10, max(0, right - left - 96), 20),
+        p.drawText(QRectF(left, 10, name_w, 20),
                    Qt.AlignVCenter | Qt.AlignLeft,
-                   _elide(p, self.name, max(0, right - left - 96)))
+                   _elide(p, self.name, name_w))
 
         f = QFont(self.font())
         f.setPointSize(8)
@@ -343,6 +391,20 @@ class RemoteRow(QWidget):
         p.drawText(QRectF(left, 32, max(0, right - left), 16),
                    Qt.AlignVCenter | Qt.AlignLeft,
                    _elide(p, self.url, max(0, right - left)))
+
+        # 默认推送远程星标：实心=当前默认，空心=可点击设为默认
+        star = self._star_rect()
+        star_path = _star_path(star)
+        if self.is_default:
+            p.setPen(Qt.NoPen)
+            p.setBrush(accent)
+            p.drawPath(star_path)
+        else:
+            border = QColor(theme.st("sub_text", dark))
+            border.setAlpha(190 if self._hover_star else 130)
+            p.setPen(QPen(border, 1.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(star_path)
 
         # 状态（贴在按钮左侧）
         p.setPen(self.status_color)
@@ -488,6 +550,7 @@ class RepoDetailPage(QWidget):
         self._remotes: list[tuple[str, str]] = []
         self._rows: dict[str, RemoteRow] = {}
         self._targets: set[str] = set()
+        self._default_remote = ""
         self._busy = False
         self._proc: QProcess | None = None
         self._after_proc = None
@@ -534,16 +597,20 @@ class RepoDetailPage(QWidget):
         hl.setContentsMargins(18, 0, 14, 0)
         hl.setSpacing(8)
         self.sec_title = QLabel(tr("远程仓库"), head)
-        self.sec_hint = QLabel(tr("点左侧圆点加入批量推送目标"), head)
+        self.sec_hint = QLabel(tr("点击条目=批量推送目标，星标=默认推送远程"), head)
         # 英文提示更长：不让 QLabel 的文本宽度撑宽整页，空间不足时直接裁切
         self.sec_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         hl.addWidget(self.sec_title, 0, Qt.AlignVCenter)
         hl.addSpacing(6)
         hl.addWidget(self.sec_hint, 1, Qt.AlignVCenter)
         self.add_btn = MiniButton(tr("添加远程"), parent=head)
+        self.default_btn = MiniButton(tr("推送默认远程"), parent=head)
+        self.default_btn.setToolTip(tr("推送当前分支到默认推送远程"))
+        self.default_btn.clicked.connect(self._push_default)
         self.push_all_btn = PillButton(tr("推送全部目标"), head)
         self.push_all_btn.clicked.connect(self._push_all)
         hl.addWidget(self.add_btn, 0, Qt.AlignVCenter)
+        hl.addWidget(self.default_btn, 0, Qt.AlignVCenter)
         hl.addWidget(self.push_all_btn, 0, Qt.AlignVCenter)
         self.add_btn.clicked.connect(self._add_remote)
         head.setFixedHeight(44)
@@ -611,6 +678,9 @@ class RepoDetailPage(QWidget):
         self._disarm()
         self._repo = info if info is not None else gitrepo.read_repo(self._path)
         self._remotes = gitrepo.remote_entries(self._path) if self._repo else []
+        names = [n for n, _ in self._remotes]
+        default = gitrepo.push_default(self._path) if self._repo else ""
+        self._default_remote = default if default in names else ""
         if self._repo is None:
             self._set_status(tr("无法读取该仓库：目录不存在或不是 git 仓库"), "error")
         self._load_targets()
@@ -681,8 +751,9 @@ class RepoDetailPage(QWidget):
         for name, url in self._remotes:
             text, color = self._status_of(name)
             row = RemoteRow(name, url, text, color, name in self._targets,
-                            self.remotes_host)
+                            name == self._default_remote, self.remotes_host)
             row.target_toggled.connect(self._toggle_target)
+            row.default_requested.connect(self._toggle_default)
             row.fetch_requested.connect(self._fetch_one)
             row.push_requested.connect(self._push_one)
             row.pull_requested.connect(self._pull)
@@ -716,6 +787,9 @@ class RepoDetailPage(QWidget):
         self.fetch_btn.set_enabled(not self._busy and bool(self._remotes))
         self.refresh_btn.set_enabled(not self._busy)
         self.open_btn.set_enabled(not self._busy and self._path is not None)
+        self.default_btn.set_enabled(
+            not self._busy and bool(self._default_remote) and not detached
+            and self._repo is not None)
         self.push_all_btn.set_accept(
             not self._busy and bool(self._targets) and not detached
             and self._repo is not None)
@@ -756,8 +830,10 @@ class RepoDetailPage(QWidget):
         self.refresh_btn.set_text(tr("刷新"))
         self.refresh_btn.setToolTip(tr("重新读取本地状态（不发网络请求）"))
         self.sec_title.setText(tr("远程仓库"))
-        self.sec_hint.setText(tr("点左侧圆点加入批量推送目标"))
+        self.sec_hint.setText(tr("点击条目=批量推送目标，星标=默认推送远程"))
         self.add_btn.set_text(tr("添加远程"))
+        self.default_btn.set_text(tr("推送默认远程"))
+        self.default_btn.setToolTip(tr("推送当前分支到默认推送远程"))
         self.push_all_btn.set_text(tr("推送全部目标"))
         self.editor.retranslate()
         if self._hint is not None:
@@ -931,6 +1007,25 @@ class RepoDetailPage(QWidget):
         self._refresh_overview()
         self._refresh_buttons()
 
+    def _toggle_default(self, name: str):
+        """点星标切换默认推送远程：再次点击同一项取消。"""
+        if self._busy or self._path is None:
+            return
+        new = "" if self._default_remote == name else name
+        ok, out = gitrepo.set_push_default(self._path, new)
+        if not ok:
+            self._set_status(tr("设置默认推送远程失败：{err}", err=_brief_error(out)),
+                             "error")
+            return
+        self._default_remote = new
+        for key, row in self._rows.items():
+            row.set_default(key == self._default_remote)
+        self._refresh_buttons()
+        if new:
+            self._set_status(tr("已将 {name} 设为默认推送远程", name=name), "success")
+        else:
+            self._set_status(tr("已取消默认推送远程"), "idle")
+
     def _add_remote(self):
         if self._busy:
             return
@@ -999,6 +1094,9 @@ class RepoDetailPage(QWidget):
             return
         self._targets.discard(name)
         self._save_targets()
+        if self._default_remote == name:
+            gitrepo.set_push_default(self._path, "")
+            self._default_remote = ""
         self._set_status(tr("已移除远程 {name}", name=name), "success")
         self._after_change()
 
@@ -1028,6 +1126,17 @@ class RepoDetailPage(QWidget):
             self._set_status(tr("还没有选择批量推送目标"), "idle")
             return
         self._verified(lambda: self._begin_push(names))
+
+    def _push_default(self):
+        if self._busy or self._repo is None:
+            return
+        if self._repo.detached:
+            self._set_status(tr("当前处于游离 HEAD，无法推送"), "error")
+            return
+        if not self._default_remote:
+            self._set_status(tr("还没有设置默认推送远程"), "idle")
+            return
+        self._verified(lambda: self._begin_push([self._default_remote]))
 
     def _push_one(self, name: str):
         if self._busy or self._repo is None:

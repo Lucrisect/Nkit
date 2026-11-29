@@ -377,6 +377,20 @@ def remote_add(path: Path, name: str, url: str) -> tuple[bool, str]:
     return _run_git(Path(path), "remote", "add", name, url)
 
 
+def push_default(path: Path) -> str:
+    """读取仓库的默认推送远程（remote.pushDefault），未设置时返回空串。"""
+    ok, out = _git(Path(path), "config", "--get", "remote.pushDefault")
+    return out if ok else ""
+
+
+def set_push_default(path: Path, remote: str) -> tuple[bool, str]:
+    """写入默认推送远程；remote 为空串时清除该配置。"""
+    path = Path(path)
+    if remote:
+        return _run_git(path, "config", "remote.pushDefault", remote)
+    return _run_git(path, "config", "--unset", "remote.pushDefault")
+
+
 def remote_set_url(path: Path, name: str, url: str) -> tuple[bool, str]:
     return _run_git(Path(path), "remote", "set-url", name, url)
 

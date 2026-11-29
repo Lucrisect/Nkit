@@ -169,9 +169,24 @@ _EN: dict[str, str] = {
     "重新读取本地状态（不发网络请求）":
         "Reload local state (no network requests)",
     "远程仓库": "Remotes",
-    "点左侧圆点加入批量推送目标":
-        "Click the dot on the left to add a bulk push target",
+    "点击条目=批量推送目标，星标=默认推送远程":
+        "Click a row = bulk push target, star = default push remote",
+    "点击条目加入或移出批量推送目标":
+        "Click the row to add or remove it from bulk push targets",
     "添加远程": "Add remote",
+    "推送默认远程": "Push default remote",
+    "推送当前分支到默认推送远程":
+        "Push the current branch to the default remote",
+    "默认推送远程（点击星标可取消）":
+        "Default push remote (click the star to clear)",
+    "点击星标设为默认推送远程":
+        "Click the star to set as the default push remote",
+    "还没有设置默认推送远程": "No default push remote set",
+    "设置默认推送远程失败：{err}":
+        "Failed to set default push remote: {err}",
+    "已将 {name} 设为默认推送远程":
+        "Set {name} as the default push remote",
+    "已取消默认推送远程": "Cleared the default push remote",
     "推送全部目标": "Push all targets",
     "选中远程即可推送、拉取；圆点用于批量推送目标":
         "Select a remote to push or pull; dots mark bulk push targets",
