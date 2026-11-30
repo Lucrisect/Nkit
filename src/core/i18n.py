@@ -77,30 +77,24 @@ _EN: dict[str, str] = {
 
     # ---- 仓库页 ----
     "添加仓库": "Add repository",
-    "添加文件夹": "Add folder",
     "还没有添加仓库": "No repositories added",
-    "添加单个仓库目录，或添加整个文件夹后自动扫描":
-        "Add a single repository folder, or add a folder to scan automatically",
-    "添加单独的仓库或整个目录，推送页会汇总显示其中的所有仓库":
-        "Add individual repositories or whole folders; the Push page aggregates every repository inside",
+    "选择仓库或文件夹添加，也可直接把目录拖入窗口":
+        "Choose a repository or folder, or drag a folder into the window",
+    "添加仓库或目录（也可直接拖入），推送页会汇总显示其中的所有仓库":
+        "Add repositories or folders (or drag them in); the Push page aggregates every repository inside",
     "尚未添加仓库或目录": "No repositories or folders added",
     "正在扫描 · 已添加 {n} 项": "Scanning · {n} items",
     "已添加 {n} 项": "Items added: {n}",
     "目录": "Folder",
     "扫描中…": "Scanning…",
     "{n} 个仓库": "Repos: {n}",
-    "选择仓库根目录": "Select repository folder",
-    "选择要扫描的文件夹": "Select a folder to scan",
-    "不是 Git 仓库": "Not a Git repository",
-    "所选目录没有检测到 Git 仓库。\n请选择仓库根目录，或改用「添加文件夹」。":
-        "No Git repository was found in the selected folder.\n"
-        "Choose a repository folder, or use “Add folder” instead.",
+    "选择仓库或文件夹": "Select a repository or folder",
     "打开仓库详情：配置远程、推送与拉取":
         "Open repository details: remotes, push and pull",
 
     # ---- 推送页 ----
-    "汇总「仓库」页登记的所有来源，推送前需要系统身份验证":
-        "All sources from the Repos page; pushing requires system verification",
+    "汇总「仓库」页登记的所有来源":
+        "All sources from the Repos page",
     "还没有仓库": "No repositories yet",
     "选择一个目录，扫描其中所有 Git 仓库":
         "Choose a folder to scan for Git repositories",

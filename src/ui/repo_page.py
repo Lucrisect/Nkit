@@ -20,7 +20,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QScrollArea, QScrollBar, QVBoxLayout, QWidget,
+    QScrollArea, QScrollBar, QVBoxLayout, QWidget,
 )
 
 from ..core import gitrepo, store, theme, verify
@@ -167,16 +167,14 @@ def _path_under(child: Path, parent: Path) -> bool:
 
 
 def stop_thread(thread: QThread | None) -> None:
-    """退出前收敛后台扫描线程：先等，仍未结束则中断/终止，避免 QThread 在运行中被销毁。"""
+    """退出前收敛后台线程：先请求协作取消，尽量不在关闭时长时间阻塞。"""
     if thread is None or not thread.isRunning():
         return
-    thread.wait(5000)
-    if thread.isRunning():
-        thread.requestInterruption()
-        thread.wait(2000)
-    if thread.isRunning():
-        thread.terminate()
-        thread.wait(1000)
+    thread.requestInterruption()
+    if thread.wait(1500):
+        return
+    thread.terminate()
+    thread.wait(300)
 
 
 class ScanService(QObject):
@@ -265,10 +263,12 @@ class ScanThread(QThread):
 
     def run(self):
         try:
-            repos = gitrepo.scan_sources(self.sources)
+            repos = gitrepo.scan_sources(self.sources, self.isInterruptionRequested)
         except Exception:
             repos = []
-        self.done.emit(repos)
+        # 关闭程序时已请求取消，不再回传结果，避免退出阶段还有跨线程信号
+        if not self.isInterruptionRequested():
+            self.done.emit(repos)
 
 
 class PillButton(QWidget):
@@ -1396,7 +1396,7 @@ class RepoPage(QWidget):
         p.setFont(f)
         p.setPen(theme.st("sub_text", dark))
         p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
-                   _elide(p, tr("汇总「仓库」页登记的所有来源，推送前需要系统身份验证"), w))
+                   _elide(p, tr("汇总「仓库」页登记的所有来源"), w))
 
         panel = self._panel_rect()
         r = theme.st("panel_radius", dark)
@@ -2302,8 +2302,8 @@ class SourcesPage(QWidget):
 
         self.add_repo_btn = PillButton(tr("添加仓库"), self)
         self.add_repo_btn.clicked.connect(self._add_repo)
-        self.add_dir_btn = PillButton(tr("添加文件夹"), self)
-        self.add_dir_btn.clicked.connect(self._add_dir)
+
+        self.setAcceptDrops(True)
 
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -2315,10 +2315,10 @@ class SourcesPage(QWidget):
         self._vbar = OverlayScrollBar(self.scroll)
         self.scroll.installEventFilter(self)
 
-        self.empty = EmptyState(self, tr("添加文件夹"))
-        self.empty.btn.clicked.connect(self._add_dir)
+        self.empty = EmptyState(self, tr("添加仓库"))
+        self.empty.btn.clicked.connect(self._add_repo)
         self.empty.set_text(tr("还没有添加仓库"),
-                            tr("添加单个仓库目录，或添加整个文件夹后自动扫描"))
+                            tr("选择仓库或文件夹添加，也可直接把目录拖入窗口"))
 
         self._holder: QWidget | None = None
         self._last_dir = str(Path.home())
@@ -2359,19 +2359,16 @@ class SourcesPage(QWidget):
     def _place_buttons(self):
         """按当前按钮宽度靠右排列（语言切换后按钮宽度会变化）。"""
         panel = self._panel_rect()
-        self.add_dir_btn.move(panel.right() - self.add_dir_btn.width() - 14,
-                              panel.top() + 7)
-        self.add_repo_btn.move(self.add_dir_btn.x() - self.add_repo_btn.width() - 8,
-                               self.add_dir_btn.y())
+        self.add_repo_btn.move(panel.right() - self.add_repo_btn.width() - 14,
+                               panel.top() + 7)
 
     def retranslate(self):
         """热切换语言后刷新按钮、空状态、来源行与提示。"""
         self.add_repo_btn.set_text(tr("添加仓库"))
-        self.add_dir_btn.set_text(tr("添加文件夹"))
         self._place_buttons()
-        self.empty.set_button_text(tr("添加文件夹"))
+        self.empty.set_button_text(tr("添加仓库"))
         self.empty.set_text(tr("还没有添加仓库"),
-                            tr("添加单个仓库目录，或添加整个文件夹后自动扫描"))
+                            tr("选择仓库或文件夹添加，也可直接把目录拖入窗口"))
         if self._holder is not None:
             for row in self._holder.findChildren(SourceRepoRow):
                 row.setToolTip(tr("打开仓库详情：配置远程、推送与拉取"))
@@ -2411,7 +2408,7 @@ class SourcesPage(QWidget):
         p.setFont(f)
         p.setPen(theme.st("sub_text", dark))
         p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
-                   _elide(p, tr("添加单独的仓库或整个目录，推送页会汇总显示其中的所有仓库"), w))
+                   _elide(p, tr("添加仓库或目录（也可直接拖入），推送页会汇总显示其中的所有仓库"), w))
 
         panel = self._panel_rect()
         r = theme.st("panel_radius", dark)
@@ -2455,7 +2452,6 @@ class SourcesPage(QWidget):
                 background: transparent; }}
         """)
         self.add_repo_btn.update()
-        self.add_dir_btn.update()
         self.empty.update()
         if self._holder is not None:
             for row in self._holder.findChildren(SourceRow):
@@ -2466,25 +2462,55 @@ class SourcesPage(QWidget):
 
     # ---------- 来源增删 ----------
     def _add_repo(self):
-        picked = QFileDialog.getExistingDirectory(self, tr("选择仓库根目录"), self._last_dir)
+        """选择目录：本身是 Git 仓库则按仓库添加，否则作为文件夹扫描。"""
+        picked = QFileDialog.getExistingDirectory(self, tr("选择仓库或文件夹"), self._last_dir)
         if not picked:
             return
-        if gitrepo.read_repo(Path(picked)) is None:
-            QMessageBox.information(
-                self, tr("不是 Git 仓库"),
-                tr("所选目录没有检测到 Git 仓库。\n请选择仓库根目录，或改用「添加文件夹」。"))
-            return
         self._last_dir = picked
-        if add_source(picked, "repo"):
+        kind = "repo" if (Path(picked) / ".git").exists() else "folder"
+        if add_source(picked, kind):
             scan_service().ensure()
             self._rebuild()
 
-    def _add_dir(self):
-        picked = QFileDialog.getExistingDirectory(self, tr("选择要扫描的文件夹"), self._last_dir)
-        if not picked:
+    @staticmethod
+    def _dropped_items(mime) -> list[tuple[str, str]]:
+        """拖入的本地目录：本身是 Git 仓库按仓库添加，其余按文件夹扫描。"""
+        items: list[tuple[str, str]] = []
+        if not mime.hasUrls():
+            return items
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            path = Path(url.toLocalFile())
+            if not path.is_dir():
+                continue
+            kind = "repo" if (path / ".git").exists() else "folder"
+            items.append((str(path), kind))
+        return items
+
+    def dragEnterEvent(self, e):
+        if self._dropped_items(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if self._dropped_items(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dropEvent(self, e):
+        items = self._dropped_items(e.mimeData())
+        if not items:
+            e.ignore()
             return
-        self._last_dir = picked
-        if add_source(picked, "folder"):
+        added = False
+        for path, kind in items:
+            if add_source(path, kind):
+                added = True
+        e.acceptProposedAction()
+        if added:
             scan_service().ensure()
             self._rebuild()
 

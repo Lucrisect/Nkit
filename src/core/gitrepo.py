@@ -122,10 +122,11 @@ def set_global_config(key: str, value: str) -> bool:
     return proc.returncode == 0
 
 
-def find_repos(root: Path) -> list[Path]:
+def find_repos(root: Path, cancelled=None) -> list[Path]:
     """递归查找 root 下所有 Git 仓库（含 .git 的目录）。
 
     找到仓库根后不再深入其内部，避免把子模块/依赖目录当成独立仓库。
+    cancelled 为可选的取消回调，返回 True 时尽快结束遍历。
     """
     root = Path(root)
     if not root.is_dir():
@@ -133,6 +134,8 @@ def find_repos(root: Path) -> list[Path]:
 
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _: None):
+        if cancelled is not None and cancelled():
+            return found
         current = Path(dirpath)
         # 普通仓库的 .git 是目录；worktree / 子模块的 .git 是文件
         if ".git" in dirnames or ".git" in filenames:
@@ -281,18 +284,24 @@ def scan(root: Path) -> list[RepoInfo]:
     return repos
 
 
-def scan_sources(sources: list[dict]) -> list[RepoInfo]:
+def scan_sources(sources: list[dict], cancelled=None) -> list[RepoInfo]:
     """按来源列表汇总仓库：folder 递归查找，repo 直接读取。
 
     同一仓库被多处覆盖时只保留一份（按解析后的真实路径去重）。
+    cancelled 为可选的取消回调，返回 True 时立即返回已扫描到的结果。
     """
     repos, seen = [], set()
     for src in sources:
+        if cancelled is not None and cancelled():
+            break
         path = Path(str(src.get("path", "")))
         if not path.is_dir():
             continue
-        candidates = [path] if src.get("kind") == "repo" else find_repos(path)
+        candidates = [path] if src.get("kind") == "repo" \
+            else find_repos(path, cancelled)
         for cand in candidates:
+            if cancelled is not None and cancelled():
+                break
             try:
                 key = str(cand.resolve()).lower()
             except OSError:
@@ -304,6 +313,8 @@ def scan_sources(sources: list[dict]) -> list[RepoInfo]:
                 continue
             seen.add(key)
             repos.append(info)
+        if cancelled is not None and cancelled():
+            break
     repos.sort(key=lambda r: r.name.lower())
     return repos
 
