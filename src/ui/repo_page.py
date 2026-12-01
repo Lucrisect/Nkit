@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import datetime
 import sys
 import zlib
 from pathlib import Path
@@ -2913,16 +2914,44 @@ class GitConfigPage(QWidget):
 
 
 class HomePage(QWidget):
-    """首页：仓库总览（总数、待推送、本地远程不一致、未配置远程）。"""
+    """首页：仓库总览（总数、待推送、本地远程不一致、未配置远程）与 TCP 压制概览。"""
+
+    tcp_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._sources: list[dict] = []
         self._repos: list[RepoInfo] = []
         self._scanning = False
+        self._tcp_worker = None
+        self._tcp_rows: list[dict] = []
+        self._tcp_stamp = "--:--:--"
         # 与推送页共用同一次扫描，切页不会重复跑 git
         scan_service().finished.connect(self._on_scan_done)
         scan_service().changed.connect(self._on_scan_done)
+
+    def attach_tcp_worker(self, worker):
+        """接管 TCP 页的压制线程做概览数据源，不另起扫描。"""
+        self._tcp_worker = worker
+        worker.devices_ready.connect(self._on_tcp_devices)
+        worker.log.connect(self._on_tcp_change)
+        if self.isVisible():
+            worker.set_visible(True, "home")
+
+    def _on_tcp_devices(self, rows: list):
+        self._tcp_rows = list(rows)
+        self._tcp_stamp = datetime.datetime.now().strftime("%H:%M:%S")
+        self.update()
+
+    def _on_tcp_change(self, *_args):
+        # 压制开关变化未必伴随设备表变化，日志到达时一并刷新状态字
+        self.update()
+
+    def _tcp_metrics(self) -> tuple[bool, int, int, str]:
+        """(是否压制中, 下挂设备数, 已压制数, 最近刷新时间)。"""
+        running = bool(self._tcp_worker and self._tcp_worker.suppressing)
+        blocked = sum(1 for r in self._tcp_rows if r.get("blocked"))
+        return running, len(self._tcp_rows), blocked, self._tcp_stamp
 
     def _metrics(self) -> tuple[int, int, int, int]:
         repos = self._repos
@@ -2940,9 +2969,28 @@ class HomePage(QWidget):
         cw = max(0, (w - gap * 3) // 4)
         return [QRect(left + i * (cw + gap), top, cw, 104) for i in range(4)]
 
+    def _tcp_card_rects(self) -> list[QRect]:
+        """TCP 概览卡片：与 Git 卡片拉开距离并缩小高度，避免两区混成一片。"""
+        first = self._card_rects()[0]
+        return [QRect(first.left() + i * (first.width() + 14),
+                      first.bottom() + 74, first.width(), 72) for i in range(4)]
+
     def showEvent(self, e):
         super().showEvent(e)
         self._refresh()
+        if self._tcp_worker is not None:
+            self._tcp_worker.set_visible(True, "home")
+            self._tcp_worker.poke()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        if self._tcp_worker is not None:
+            self._tcp_worker.set_visible(False, "home")
+
+    def mouseReleaseEvent(self, e):
+        if any(r.contains(e.position().toPoint()) for r in self._tcp_card_rects()):
+            self.tcp_requested.emit()
+        super().mouseReleaseEvent(e)
 
     def _refresh(self):
         svc = scan_service()
@@ -2992,8 +3040,73 @@ class HomePage(QWidget):
             (tr("未配置远程"), "—" if dash else str(no_remote)),
         ]
 
+        self._paint_card_row(p, dark, self._card_rects(), cards)
+
+        # Git 状态行紧贴 Git 卡片，归属清晰
+        if not self._sources:
+            status = tr("还没有添加仓库，到「仓库」页添加仓库或文件夹")
+        elif self._scanning:
+            status = tr("正在扫描 {n} 个来源…", n=len(self._sources))
+        else:
+            status = tr("{sources} 个来源 · 共 {repos} 个仓库",
+                        sources=len(self._sources), repos=total)
+        sy = self._card_rects()[0].bottom() + 16
+        f.setPointSize(9)
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(theme.st("sub_text", dark))
+        p.drawText(QRectF(left, sy, w, 20), Qt.AlignLeft | Qt.AlignVCenter, status)
+
+        # TCP 概览独立分区：分区标题 + 更矮更轻的指标卡
+        lf = QFont(self.font())
+        lf.setPointSize(10)
+        lf.setBold(True)
+        p.setFont(lf)
+        p.setPen(theme.st("title_text", dark))
+        ly = self._tcp_card_rects()[0].top() - 28
+        p.drawText(QRectF(left, ly, w, 20), Qt.AlignLeft | Qt.AlignVCenter, tr("TCP 压制"))
+
+        running, devices, blocked, stamp = self._tcp_metrics()
+        tcp_cards = [
+            (tr("运行状态"), tr("压制中") if running else tr("已停止")),
+            (tr("热点设备"), str(devices)),
+            (tr("已压制"), str(blocked)),
+            (tr("最近刷新"), stamp),
+        ]
+        self._paint_tcp_row(p, dark, self._tcp_card_rects(), tcp_cards)
+        p.end()
+
+    def _paint_tcp_row(self, p: QPainter, dark: bool, rects: list[QRect],
+                       cards: list[tuple[str, str]]):
+        """TCP 概览卡：与 Git 卡片区分开，数值改用中等字号并整体下调一档。"""
         r = theme.st("panel_radius", dark)
-        for idx, (rect, (label, value)) in enumerate(zip(self._card_rects(), cards)):
+        for idx, (rect, (label, value)) in enumerate(zip(rects, cards)):
+            p.setPen(QPen(theme.st("panel_border", dark), 1))
+            p.setBrush(theme.st("panel_bg", dark))
+            p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), r, r)
+
+            lf = QFont(self.font())
+            lf.setPointSize(9)
+            p.setFont(lf)
+            p.setPen(theme.st("sub_text", dark))
+            p.drawText(QRectF(rect.left() + 14, rect.top() + 8, rect.width() - 28, 18),
+                       Qt.AlignLeft | Qt.AlignVCenter, label)
+
+            vf = QFont(self.font())
+            vf.setPointSize(15)
+            vf.setBold(True)
+            p.setFont(vf)
+            p.setPen(theme.st("accent", dark) if idx == 0
+                     else theme.st("title_text", dark))
+            p.drawText(QRectF(rect.left() + 14, rect.top() + 26, rect.width() - 28, 36),
+                       Qt.AlignLeft | Qt.AlignVCenter,
+                       _elide(p, value, rect.width() - 28))
+
+    def _paint_card_row(self, p: QPainter, dark: bool, rects: list[QRect],
+                        cards: list[tuple[str, str]]):
+        """画一排指标卡片：标题小字在上、数值大字在下，首卡数值用强调色。"""
+        r = theme.st("panel_radius", dark)
+        for idx, (rect, (label, value)) in enumerate(zip(rects, cards)):
             p.setPen(QPen(theme.st("panel_border", dark), 1))
             p.setBrush(theme.st("panel_bg", dark))
             p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), r, r)
@@ -3009,23 +3122,8 @@ class HomePage(QWidget):
             vf.setPointSize(24)
             vf.setBold(True)
             p.setFont(vf)
-            p.setPen(theme.st("accent", dark) if idx
+            highlight = idx == 0
+            p.setPen(theme.st("accent", dark) if highlight
                      else theme.st("title_text", dark))
             p.drawText(QRectF(rect.left() + 16, rect.top() + 40, rect.width() - 32, 42),
                        Qt.AlignLeft | Qt.AlignVCenter, value)
-
-        # 卡片下方的状态行
-        if not self._sources:
-            status = tr("还没有添加仓库，到「仓库」页添加仓库或文件夹")
-        elif self._scanning:
-            status = tr("正在扫描 {n} 个来源…", n=len(self._sources))
-        else:
-            status = tr("{sources} 个来源 · 共 {repos} 个仓库",
-                        sources=len(self._sources), repos=total)
-        y = self._card_rects()[0].bottom() + 18
-        f.setPointSize(9)
-        f.setBold(False)
-        p.setFont(f)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(left, y, w, 20), Qt.AlignLeft | Qt.AlignVCenter, status)
-        p.end()

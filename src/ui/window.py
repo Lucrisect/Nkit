@@ -12,15 +12,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget,
-    QGraphicsOpacityEffect, QSpacerItem,
+    QGraphicsOpacityEffect, QSpacerItem, QSystemTrayIcon, QMenu,
 )
 
-from ..core import i18n, store, theme
+from ..core import autostart, i18n, store, theme
 from ..core.config import Config
 from ..core.i18n import tr
 from ..core.update import fetch_manifest, is_newer
 from .repo_page import GitConfigPage, HomePage, RepoPage, SourcesPage, scan_service
 from .repo_detail import RepoDetailPage
+from .tcp_page import TcpBlockPage
 from .update_dialog import UpdateDialog
 
 ZOOM_MS = 240        # 最大化/还原展开收起动画时长
@@ -511,6 +512,7 @@ class NavButton(QWidget):
                                 QPointF(x0 + cw * 0.8, y0 + cw * 0.32)]),
                 p.drawLine(QPointF(x0, y0 + cw), QPointF(x0 + cw, y0 + cw)),
             ),
+            'shield': lambda: p.drawPath(self._shield_path(cw, x0, y0)),
         }
         paths.get(self.icon_path or 'doc', paths['doc'])()
 
@@ -523,6 +525,21 @@ class NavButton(QWidget):
         path.lineTo(x0 + cw * 0.7, y0 + cw * 0.35)
         path.lineTo(x0 + cw, y0 + cw * 0.35)
         path.lineTo(x0 + cw, y0 + cw)
+        path.closeSubpath()
+        return path
+
+    @staticmethod
+    def _shield_path(cw, x0, y0):
+        """盾牌轮廓：顶部平直、两侧内收、底部收成尖角。"""
+        path = QPainterPath()
+        path.moveTo(x0 + cw * 0.5, y0)
+        path.lineTo(x0 + cw, y0 + cw * 0.2)
+        path.lineTo(x0 + cw, y0 + cw * 0.52)
+        path.cubicTo(x0 + cw, y0 + cw * 0.8, x0 + cw * 0.78, y0 + cw * 0.95,
+                     x0 + cw * 0.5, y0 + cw)
+        path.cubicTo(x0 + cw * 0.22, y0 + cw * 0.95, x0, y0 + cw * 0.8,
+                     x0, y0 + cw * 0.52)
+        path.lineTo(x0, y0 + cw * 0.2)
         path.closeSubpath()
         return path
 
@@ -584,6 +601,21 @@ class Sidebar(QWidget):
             self.nav_items.append(nb)
             lay.addWidget(nb)
 
+        # 「TCP」分栏：压制功能独立分组，位于 Git 之后、设置/关于之上
+        self._tcp_top = QSpacerItem(1, _SIDE_SEC_GAP)
+        lay.addItem(self._tcp_top)
+        tcp_section = QLabel(tr("TCP"))
+        tcp_section.setObjectName("SectionLabel")
+        tcp_section.setContentsMargins(19, 0, 0, 0)
+        lay.addWidget(tcp_section)
+        self._tcp_label = tcp_section
+        self._tcp_bot = QSpacerItem(1, _SIDE_BOT_MAC)
+        lay.addItem(self._tcp_bot)
+        nb = NavButton("tcp", tr("压制"), "shield")
+        nb.clicked_signal.connect(self.navigate_signal)
+        self.nav_items.append(nb)
+        lay.addWidget(nb)
+
         lay.addStretch(1)
         # 主栏下方依次沉底：设置、关于
         self.settings_btn = NavButton("settings", tr("设置"), "gear")
@@ -601,8 +633,9 @@ class Sidebar(QWidget):
         """热切换语言后刷新侧栏文案。"""
         self._section_label.setText(tr("导航"))
         self._git_label.setText(tr("Git"))
+        self._tcp_label.setText(tr("TCP"))
         labels = {"home": "首页", "config": "配置", "sources": "仓库",
-                  "repos": "推送", "settings": "设置", "about": "关于"}
+                  "repos": "推送", "tcp": "压制", "settings": "设置", "about": "关于"}
         for nb in self.nav_items:
             nb.label = tr(labels[nb.key])
             nb.update()
@@ -616,6 +649,7 @@ class Sidebar(QWidget):
         self._sec_top.changeSize(1, _SIDE_TOP_WIN if win else _SIDE_TOP_MAC)
         self._sec_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self._git_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
+        self._tcp_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self.layout().activate()
         self.update()
 
@@ -1457,6 +1491,14 @@ class SettingsPage(ContentArea):
                            (i18n.LANG_ZH, "简体中文"),
                            (i18n.LANG_EN, "English")):
             self.add_option("general", "language", key, label)
+        # 退出时行为：点关闭键是退出程序还是缩到托盘（压制不受影响）
+        self.add_section("general", "exit", "退出时行为")
+        self.add_option("general", "exit", "quit", "退出程序")
+        self.add_option("general", "exit", "tray", "缩到托盘")
+        # 开机自启：以计划任务方式在登录时启动，实际状态以计划任务为准
+        self.add_section("general", "autostart", "开机自启")
+        self.add_option("general", "autostart", "off", "关闭")
+        self.add_option("general", "autostart", "on", "开启")
 
         self.add_category("personal", "个性化")
         self.add_section("personal", "style", "界面风格")
@@ -1497,6 +1539,11 @@ class SettingsPage(ContentArea):
                                 animate=False)
                 elif sid == "language":
                     self.select(sid, i18n.mode(), animate=False)
+                elif sid == "exit":
+                    self.select(sid, store.get("exit_behavior", "quit"), animate=False)
+                elif sid == "autostart":
+                    self.select(sid, "on" if autostart.is_enabled() else "off",
+                                animate=False)
         # 初始选中首个包含分组内容的分类
         self._active = next((i for i, c in enumerate(self.categories) if c[2]), 0)
         self._menu.set_active(self._active)
@@ -1701,6 +1748,7 @@ class AppWindow(QWidget):
         self.config_page = None
         self.home_page = None
         self.about_page = None
+        self.tcp_page = None
         self._sensitive_busy = False   # 关闭二次校验的验证进行中，防止重复触发
         for item in self.sidebar.nav_items:
             if item.key == "settings":
@@ -1722,9 +1770,18 @@ class AppWindow(QWidget):
             elif item.key == "repos":
                 p = RepoPage()
                 self.repo_page = p
+            elif item.key == "tcp":
+                p = TcpBlockPage()
+                self.tcp_page = p
             else:
                 p = ContentArea(item.label, tr("自定义功能待填充"))
             self.add_page(item.key, p)
+
+        # 首页复用压制线程做 TCP 概览；点击 TCP 卡片切到压制页
+        if self.tcp_page is not None and self.home_page is not None:
+            self.home_page.attach_tcp_worker(self.tcp_page.worker)
+            self.home_page.tcp_requested.connect(lambda: self._switch_page("tcp"))
+            self.tcp_page.worker.device_event.connect(self._on_device_event)
 
         # 仓库详情：不在侧栏出现，由「仓库」页的条目点开，返回时回到仓库页
         self.repo_detail = RepoDetailPage()
@@ -1745,6 +1802,15 @@ class AppWindow(QWidget):
         self._zoom_anim = None
         self._switch_anim = None
         self._switch_widgets = None
+        self._exit_to_tray = store.get("exit_behavior", "quit") == "tray"
+        self._tray = None
+        self._tray_hinted = False
+        self._quitting = False
+        self._autostart_worker = None
+        # 缩到托盘时最后一个可见窗口被隐藏，不能让 Qt 顺手退掉进程；真正退出统一走 closeEvent
+        app = QApplication.instance()
+        if app is not None:
+            app.setQuitOnLastWindowClosed(False)
 
     def paintEvent(self, e):
         """整窗底色：高 DPI 下侧栏与内容区之间会留下半像素缝隙，
@@ -1761,6 +1827,7 @@ class AppWindow(QWidget):
         if not self._opened:
             self._opened = True
             QTimer.singleShot(0, lambda: set_native_round(self, True))
+            QTimer.singleShot(0, self._ensure_tray)
         # 用 QWindow::activeChanged 可靠跟踪窗口焦点（Windows 上比 changeEvent 稳定）
         handle = self.windowHandle()
         if handle is not None and not getattr(self, '_active_connected', False):
@@ -1912,6 +1979,8 @@ class AppWindow(QWidget):
             self.sources_page.apply_style()
         if self.repo_detail is not None:
             self.repo_detail.apply_style()
+        if self.tcp_page is not None:
+            self.tcp_page.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
         self.settings_page.select("style", key)
@@ -1934,6 +2003,30 @@ class AppWindow(QWidget):
                 self._disable_sensitive_guard()
         elif sid == "language":
             self.set_language(key)
+        elif sid == "exit":
+            store.set_value("exit_behavior", key)
+            self._exit_to_tray = key == "tray"
+            self.settings_page.select("exit", key)
+        elif sid == "autostart":
+            if self._autostart_worker is not None and self._autostart_worker.isRunning():
+                return
+            # 先把胶囊滑到点击档位；UAC 与 schtasks 交给后台线程，避免界面卡顿
+            self.settings_page.select("autostart", key)
+            worker = autostart.SetEnabledWorker(key == "on")
+            self._autostart_worker = worker
+            worker.done.connect(self._on_autostart_done)
+            worker.finished.connect(self._on_autostart_finished)
+            worker.start()
+
+    def _on_autostart_done(self, ok: bool, actual_on: bool):
+        """后台开关完成：按实际状态回写档位，失败时滑回并给行内提示。"""
+        self.settings_page.select("autostart", "on" if actual_on else "off")
+        if not ok:
+            self.settings_page.show_hint(
+                "autostart", tr("开机自启设置失败，请检查计划任务。"))
+
+    def _on_autostart_finished(self):
+        self._autostart_worker = None
 
     def set_language(self, key: str):
         """切换界面语言并立即刷新全部页面文案。"""
@@ -1948,6 +2041,11 @@ class AppWindow(QWidget):
             self.about_page.retranslate()
         if self.home_page is not None:
             self.home_page.update()
+        if self.tcp_page is not None:
+            self.tcp_page.retranslate()
+        if self._tray is not None:
+            self._tray_show_action.setText(tr("显示主界面"))
+            self._tray_quit_action.setText(tr("退出程序"))
         if self.repo_page is not None:
             self.repo_page.retranslate()
         if self.sources_page is not None:
@@ -1988,6 +2086,8 @@ class AppWindow(QWidget):
             self.sources_page.apply_style()
         if self.repo_detail is not None:
             self.repo_detail.apply_style()
+        if self.tcp_page is not None:
+            self.tcp_page.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
         self.settings_page.select("theme", key)
@@ -2017,6 +2117,63 @@ class AppWindow(QWidget):
             header.stop_polling()
         else:
             header.start_polling()
+
+    # ---------------- 托盘 / 通知 ----------------
+
+    def _ensure_tray(self):
+        """建立托盘图标（启动时即创建，设备通知与缩到托盘都靠它）；系统无托盘时返回 None。"""
+        if self._tray is not None:
+            return self._tray
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return None
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = QApplication.instance().windowIcon()
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip(Config.APP_NAME)
+        menu = QMenu()
+        self._tray_show_action = menu.addAction(tr("显示主界面"))
+        self._tray_show_action.triggered.connect(self.restore_from_tray)
+        menu.addSeparator()
+        self._tray_quit_action = menu.addAction(tr("退出程序"))
+        self._tray_quit_action.triggered.connect(self._quit_app)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+        return tray
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.restore_from_tray()
+
+    def _on_device_event(self, kind: str, info: dict):
+        """下挂设备上下线：弹系统通知，标题写明方向，正文带设备名与 MAC。"""
+        if store.get("tcp_device_notify", "on") != "on":
+            return
+        tray = self._ensure_tray()
+        if tray is None:
+            return
+        name = info.get("name") or info.get("vendor") or tr("未知设备")
+        tray.showMessage(tr("设备上线" if kind == "online" else "设备下线"),
+                         " · ".join(p for p in (name, info.get("mac", "")) if p),
+                         QSystemTrayIcon.Information, 6000)
+
+    def start_in_tray(self):
+        """开机自启时只驻留托盘、不弹主窗口；系统无托盘则退回显示窗口。"""
+        if self._ensure_tray() is None:
+            self.show()
+
+    def restore_from_tray(self):
+        """把主窗口调回前台；托盘单击与「重复启动本程序」都走这里。"""
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_app(self):
+        """从托盘菜单真正退出；压制线程会先恢复被压制的邻居记录。"""
+        self._quitting = True
+        self.close()
 
     def _on_traffic(self, idx: int):
         if idx == 0:
@@ -2099,12 +2256,30 @@ class AppWindow(QWidget):
             self.setMinimumSize(_DEF_MIN_W, _DEF_MIN_H)
 
     def closeEvent(self, e):
-        # 关闭前收敛后台扫描/验证线程，避免 QThread 在运行中被销毁
+        # 按「退出时行为」处理关闭键：缩到托盘时只隐藏窗口，压制继续在后台跑
+        if self._exit_to_tray and not self._quitting and self._ensure_tray() is not None:
+            e.ignore()
+            self.hide()
+            if not self._tray_hinted:
+                self._tray_hinted = True
+                self._tray.showMessage(Config.APP_NAME,
+                                       tr("程序已最小化到托盘，压制仍在后台运行。"))
+            return
+        # 退出前收敛后台扫描/验证/压制线程，避免 QThread 在运行中被销毁
+        if self._autostart_worker is not None:
+            self._autostart_worker.wait(2000)
+        if self.tcp_page is not None:
+            self.tcp_page.shutdown()
         if self.repo_page is not None:
             self.repo_page.shutdown()
         self.repo_detail.shutdown()
         scan_service().shutdown()
+        if self._tray is not None:
+            self._tray.hide()
         super().closeEvent(e)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
 
 def apply_style(dark: bool = None):

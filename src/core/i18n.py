@@ -316,6 +316,83 @@ _EN: dict[str, str] = {
         "Failed to read verification status (hr={hr})",
     "读取验证结果失败（hr={hr}）":
         "Failed to read verification result (hr={hr})",
+
+    # ---- TCP 压制 ----
+    "TCP": "TCP",
+    "压制": "Block",
+    "TCP 压制": "TCP Block",
+    "阻断指定设备经本机热点上网":
+        "Block selected devices from using the hotspot",
+    "下挂实时设备": "Live devices",
+    "设备变更通知": "Device notifications",
+    "终端日志": "Terminal log",
+    "目标设备 MAC": "Target MAC",
+    "已停止": "Stopped",
+    "压制中 · {n} 台生效": "Blocking · {n} active",
+    "添加": "Add",
+    "开始压制": "Start",
+    "停止压制": "Stop",
+    "手动指定目标（可选，可添加多个 MAC）":
+        "Manual targets (optional, multiple MACs allowed)",
+    "序号": "No.",
+    "设备": "Device",
+    "随机 MAC": "Random MAC",
+    "未知设备": "Unknown device",
+    "压制中": "Blocked",
+    "正常": "Normal",
+    "未发现在线设备": "No online devices found",
+    "开": "On",
+    "关": "Off",
+
+    # ---- TCP 日志 ----
+    "就绪：勾选下方在线设备，或手动填写目标 MAC，然后开始压制。":
+        "Ready: check a device below or enter a target MAC, then start.",
+    "MAC 格式不正确：应为 12 位十六进制，如 a0-02-a5-50-d3-7c。":
+        "Invalid MAC: 12 hex digits expected, e.g. a0-02-a5-50-d3-7c.",
+    "{mac} 已在手动目标中。": "{mac} is already a manual target.",
+    "已手动加入目标 {mac}。": "Added manual target {mac}.",
+    "已移除手动目标 {mac}。": "Removed manual target {mac}.",
+    "正在重新扫描热点下挂设备…": "Rescanning hotspot devices…",
+    "没有目标：请先勾选下挂设备，或手动添加要压制的 MAC。":
+        "No targets: check a device or add a target MAC first.",
+    "开始压制，共 {n} 个目标 MAC。": "Blocking started, {n} target MAC(s).",
+    "正在停止压制，恢复被压制的设备…":
+        "Stopping and restoring blocked devices…",
+    "已停止压制，恢复 {n} 条邻居记录。":
+        "Blocking stopped, {n} neighbor record(s) restored.",
+    "压制线程异常：{err}": "Blocking thread error: {err}",
+    "已压制 {ip}（{mac}）": "Blocked {ip} ({mac})",
+    "记录被刷新，重新压制 {ip}（{mac}）":
+        "Record refreshed, re-blocking {ip} ({mac})",
+    "已取消压制 {ip}（{mac}）": "Unblocked {ip} ({mac})",
+    "已清理 {n} 条上次运行遗留的死 MAC 记录。":
+        "Cleaned {n} stale dead-MAC record(s) from a previous run.",
+    "压制 {ip} 失败，请确认压制助手已获得管理员权限。":
+        "Failed to block {ip}; make sure the helper has administrator rights.",
+    "启动压制助手被取消，无法开始压制。":
+        "Starting the helper was cancelled; blocking did not start.",
+    "压制助手连接超时，请重试。": "Timed out connecting to the helper. Try again.",
+    "压制助手已断开，请重新开始压制。":
+        "The helper disconnected. Start blocking again.",
+
+    # ---- 首页 TCP 卡片 ----
+    "运行状态": "Status",
+    "热点设备": "Hotspot devices",
+    "已压制": "Blocked",
+    "最近刷新": "Last update",
+
+    # ---- 托盘 / 设置 / 自启 ----
+    "显示主界面": "Show window",
+    "退出程序": "Quit",
+    "程序已最小化到托盘，压制仍在后台运行。":
+        "Minimized to tray; blocking keeps running in the background.",
+    "设备上线": "Device connected",
+    "设备下线": "Device disconnected",
+    "退出时行为": "On window close",
+    "缩到托盘": "Minimize to tray",
+    "开机自启": "Launch at startup",
+    "开机自启设置失败，请检查计划任务。":
+        "Failed to update the startup task.",
 }
 
 _current = LANG_ZH

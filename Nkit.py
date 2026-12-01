@@ -11,6 +11,11 @@ from src.core.config import Config
 from src.ui.window import AppWindow, apply_style
 
 _APP_ID = "Nkit.PushGate"
+_INSTANCE_KEY = "Nkit.SingleInstance"
+_IPC_NAME = "Nkit.IPC"
+
+_instance_memory = None
+_ipc_server = None
 
 _IMAGE_ICON = 1
 _LR_LOADFROMFILE = 0x0010
@@ -23,6 +28,19 @@ def _set_app_id() -> None:
     """给进程一个独立 AppUserModelID（须在建窗前调用）。"""
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(_APP_ID)
+    except Exception:
+        pass
+
+
+def _register_app_identity(icon_path: str | None) -> None:
+    """把 AUMID 注册进 HKCU，系统通知才会显示程序名与图标，否则只显示裸 ID。"""
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER,
+                              r"Software\Classes\AppUserModelId\%s" % _APP_ID) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, Config.APP_NAME)
+            if icon_path:
+                winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, icon_path)
     except Exception:
         pass
 
@@ -110,9 +128,82 @@ def _clean_update_cache():
         pass
 
 
+def _helper_args():
+    """解析 --tcp-helper <管道名> <令牌>；非助手进程返回 None。"""
+    try:
+        i = sys.argv.index("--tcp-helper")
+        return sys.argv[i + 1], sys.argv[i + 2]
+    except (ValueError, IndexError):
+        return None
+
+
+def run_tcp_helper(pipe: str, token: str) -> int:
+    """提权助手进程：只跑命名管道服务，不建主窗口。"""
+    from PySide6.QtCore import QCoreApplication
+    from src.core.tcp_helper import HelperServer
+
+    app = QCoreApplication(sys.argv[:1])
+    server = HelperServer(pipe, token)
+    if not server.listen():
+        return 1
+    return app.exec()
+
+
+def _claim_instance() -> bool:
+    """QSharedMemory 互斥：首次运行返回 True，已有实例返回 False。"""
+    global _instance_memory
+    from PySide6.QtCore import QSharedMemory
+    mem = QSharedMemory(_INSTANCE_KEY)
+    if mem.create(1):
+        _instance_memory = mem
+        return True
+    if mem.attach():
+        mem.detach()
+        return False
+    return True          # 共享内存不可用时放行，避免程序完全打不开
+
+
+def _wake_running():
+    """唤醒已运行实例的窗口，然后本进程退出。"""
+    from PySide6.QtNetwork import QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer(_IPC_NAME)
+    if sock.waitForConnected(500):
+        sock.write(b"show\n")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        sock.disconnectFromServer()
+
+
+def _serve_instance(win):
+    """监听唤醒请求：重复启动本程序时把已运行窗口调回前台。"""
+    global _ipc_server
+    from PySide6.QtNetwork import QLocalServer
+    QLocalServer.removeServer(_IPC_NAME)
+    server = QLocalServer()
+    if not server.listen(_IPC_NAME):
+        return
+
+    def _on_new():
+        conn = server.nextPendingConnection()
+        if conn is None:
+            return
+        conn.readyRead.connect(lambda: (conn.readAll(), win.restore_from_tray()))
+        conn.disconnected.connect(conn.deleteLater)
+
+    server.newConnection.connect(_on_new)
+    _ipc_server = server
+
+
 def main():
+    helper = _helper_args()
+    if helper:
+        sys.exit(run_tcp_helper(*helper))
     _set_app_id()
     app = QApplication(sys.argv)
+    if not _claim_instance():
+        _wake_running()
+        return
     app.setApplicationName(Config.APP_NAME)
     _restore_prefs()
     i18n.initialize()
@@ -122,11 +213,16 @@ def main():
     path = _icon_path()
     if path:
         app.setWindowIcon(QIcon(path))
+    _register_app_identity(path)
 
     win = AppWindow()
-    win.show()
-    if path:
-        _apply_taskbar_icon(win, path)
+    _serve_instance(win)
+    if "--tray" in sys.argv:
+        win.start_in_tray()
+    else:
+        win.show()
+        if path:
+            _apply_taskbar_icon(win, path)
     sys.exit(app.exec())
 
 
