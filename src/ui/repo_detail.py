@@ -197,7 +197,7 @@ class MiniButton(QWidget):
 
 
 def _star_path(rect: QRectF) -> QPainterPath:
-    """在 rect 内画五角星，用于标记默认推送远程。"""
+    """在 rect 内画五角星，用于标记当前分支的上游远程。"""
     cx, cy = rect.center().x(), rect.center().y()
     outer = rect.width() / 2
     inner = outer * 0.45
@@ -220,7 +220,7 @@ class RemoteRow(QWidget):
     H = 62
 
     target_toggled = Signal(str)
-    default_requested = Signal(str)
+    upstream_requested = Signal(str)
     fetch_requested = Signal(str)
     push_requested = Signal(str)
     pull_requested = Signal(str)
@@ -230,12 +230,12 @@ class RemoteRow(QWidget):
     _BUTTON_ORDER = ("fetch", "push", "pull", "edit", "remove")
 
     def __init__(self, name: str, url: str, status: str, status_color: QColor,
-                 target: bool, is_default: bool = False, parent=None):
+                 target: bool, is_upstream: bool = False, parent=None):
         super().__init__(parent)
         self.name, self.url = name, url
         self.status, self.status_color = status, status_color
         self.target = target
-        self.is_default = is_default
+        self.is_upstream = is_upstream
         self._hover = False
         self._hover_star = False
         self._busy = False
@@ -264,10 +264,10 @@ class RemoteRow(QWidget):
     def _sync_tooltip(self):
         tip = f"{self.name}：{self.url}"
         tip += "\n" + tr("点击条目加入或移出批量推送目标")
-        if self.is_default:
-            tip += "\n" + tr("默认推送远程（点击星标可取消）")
+        if self.is_upstream:
+            tip += "\n" + tr("当前分支上游远程（点击星标可取消）")
         else:
-            tip += "\n" + tr("点击星标设为默认推送远程")
+            tip += "\n" + tr("点击星标设为当前分支上游远程")
         self.setToolTip(tip)
 
     def retranslate_tips(self):
@@ -291,8 +291,8 @@ class RemoteRow(QWidget):
         self.target = target
         self.update()
 
-    def set_default(self, is_default: bool):
-        self.is_default = is_default
+    def set_upstream(self, is_upstream: bool):
+        self.is_upstream = is_upstream
         self._sync_tooltip()
         self.update()
 
@@ -310,7 +310,7 @@ class RemoteRow(QWidget):
 
     # ---------- 交互 ----------
     def _star_rect(self) -> QRectF:
-        """默认推送远程星标：放在远程名称前，作为条目身份标识。"""
+        """上游远程星标：放在远程名称前，作为条目身份标识。"""
         return QRectF(14, (self.height() - 16) / 2, 16, 16)
 
     def _content_right(self) -> float:
@@ -344,7 +344,7 @@ class RemoteRow(QWidget):
     def mouseReleaseEvent(self, e):
         if not self._busy and e.button() == Qt.LeftButton:
             if self._star_rect().contains(e.position()):
-                self.default_requested.emit(self.name)
+                self.upstream_requested.emit(self.name)
             else:
                 self.target_toggled.emit(self.name)
         super().mouseReleaseEvent(e)
@@ -392,10 +392,10 @@ class RemoteRow(QWidget):
                    Qt.AlignVCenter | Qt.AlignLeft,
                    _elide(p, self.url, max(0, right - left)))
 
-        # 默认推送远程星标：实心=当前默认，空心=可点击设为默认
+        # 上游远程星标：实心=当前分支上游，空心=可点击设为上游
         star = self._star_rect()
         star_path = _star_path(star)
-        if self.is_default:
+        if self.is_upstream:
             p.setPen(Qt.NoPen)
             p.setBrush(accent)
             p.drawPath(star_path)
@@ -550,7 +550,7 @@ class RepoDetailPage(QWidget):
         self._remotes: list[tuple[str, str]] = []
         self._rows: dict[str, RemoteRow] = {}
         self._targets: set[str] = set()
-        self._default_remote = ""
+        self._upstream_remote = ""
         self._busy = False
         self._proc: QProcess | None = None
         self._after_proc = None
@@ -597,20 +597,16 @@ class RepoDetailPage(QWidget):
         hl.setContentsMargins(18, 0, 14, 0)
         hl.setSpacing(8)
         self.sec_title = QLabel(tr("远程仓库"), head)
-        self.sec_hint = QLabel(tr("点击条目=批量推送目标，星标=默认推送远程"), head)
+        self.sec_hint = QLabel(tr("点击条目=批量推送目标，星标=当前分支上游远程"), head)
         # 英文提示更长：不让 QLabel 的文本宽度撑宽整页，空间不足时直接裁切
         self.sec_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         hl.addWidget(self.sec_title, 0, Qt.AlignVCenter)
         hl.addSpacing(6)
         hl.addWidget(self.sec_hint, 1, Qt.AlignVCenter)
         self.add_btn = MiniButton(tr("添加远程"), parent=head)
-        self.default_btn = MiniButton(tr("推送默认远程"), parent=head)
-        self.default_btn.setToolTip(tr("推送当前分支到默认推送远程"))
-        self.default_btn.clicked.connect(self._push_default)
         self.push_all_btn = PillButton(tr("推送全部目标"), head)
         self.push_all_btn.clicked.connect(self._push_all)
         hl.addWidget(self.add_btn, 0, Qt.AlignVCenter)
-        hl.addWidget(self.default_btn, 0, Qt.AlignVCenter)
         hl.addWidget(self.push_all_btn, 0, Qt.AlignVCenter)
         self.add_btn.clicked.connect(self._add_remote)
         head.setFixedHeight(44)
@@ -679,8 +675,8 @@ class RepoDetailPage(QWidget):
         self._repo = info if info is not None else gitrepo.read_repo(self._path)
         self._remotes = gitrepo.remote_entries(self._path) if self._repo else []
         names = [n for n, _ in self._remotes]
-        default = gitrepo.push_default(self._path) if self._repo else ""
-        self._default_remote = default if default in names else ""
+        upstream = gitrepo.upstream_remote(self._path) if self._repo else ""
+        self._upstream_remote = upstream if upstream in names else ""
         if self._repo is None:
             self._set_status(tr("无法读取该仓库：目录不存在或不是 git 仓库"), "error")
         self._load_targets()
@@ -751,9 +747,9 @@ class RepoDetailPage(QWidget):
         for name, url in self._remotes:
             text, color = self._status_of(name)
             row = RemoteRow(name, url, text, color, name in self._targets,
-                            name == self._default_remote, self.remotes_host)
+                            name == self._upstream_remote, self.remotes_host)
             row.target_toggled.connect(self._toggle_target)
-            row.default_requested.connect(self._toggle_default)
+            row.upstream_requested.connect(self._toggle_upstream)
             row.fetch_requested.connect(self._fetch_one)
             row.push_requested.connect(self._push_one)
             row.pull_requested.connect(self._pull)
@@ -787,9 +783,6 @@ class RepoDetailPage(QWidget):
         self.fetch_btn.set_enabled(not self._busy and bool(self._remotes))
         self.refresh_btn.set_enabled(not self._busy)
         self.open_btn.set_enabled(not self._busy and self._path is not None)
-        self.default_btn.set_enabled(
-            not self._busy and bool(self._default_remote) and not detached
-            and self._repo is not None)
         self.push_all_btn.set_accept(
             not self._busy and bool(self._targets) and not detached
             and self._repo is not None)
@@ -830,10 +823,8 @@ class RepoDetailPage(QWidget):
         self.refresh_btn.set_text(tr("刷新"))
         self.refresh_btn.setToolTip(tr("重新读取本地状态（不发网络请求）"))
         self.sec_title.setText(tr("远程仓库"))
-        self.sec_hint.setText(tr("点击条目=批量推送目标，星标=默认推送远程"))
+        self.sec_hint.setText(tr("点击条目=批量推送目标，星标=当前分支上游远程"))
         self.add_btn.set_text(tr("添加远程"))
-        self.default_btn.set_text(tr("推送默认远程"))
-        self.default_btn.setToolTip(tr("推送当前分支到默认推送远程"))
         self.push_all_btn.set_text(tr("推送全部目标"))
         self.editor.retranslate()
         if self._hint is not None:
@@ -1007,24 +998,30 @@ class RepoDetailPage(QWidget):
         self._refresh_overview()
         self._refresh_buttons()
 
-    def _toggle_default(self, name: str):
-        """点星标切换默认推送远程：再次点击同一项取消。"""
+    def _toggle_upstream(self, name: str):
+        """点星标切换当前分支上游：再次点击同一项取消。"""
         if self._busy or self._path is None:
             return
-        new = "" if self._default_remote == name else name
-        ok, out = gitrepo.set_push_default(self._path, new)
+        if self._repo is not None and self._repo.detached:
+            self._set_status(tr("当前处于游离 HEAD，无法设置上游"), "error")
+            return
+        if self._upstream_remote == name:
+            ok, out = gitrepo.unset_upstream(self._path)
+            new = ""
+        else:
+            ok, out = gitrepo.set_upstream(self._path, name)
+            new = name
         if not ok:
-            self._set_status(tr("设置默认推送远程失败：{err}", err=_brief_error(out)),
+            self._set_status(tr("设置上游远程失败：{err}", err=_brief_error(out)),
                              "error")
             return
-        self._default_remote = new
+        self._upstream_remote = new
         for key, row in self._rows.items():
-            row.set_default(key == self._default_remote)
-        self._refresh_buttons()
+            row.set_upstream(key == self._upstream_remote)
         if new:
-            self._set_status(tr("已将 {name} 设为默认推送远程", name=name), "success")
+            self._set_status(tr("已将 {name} 设为当前分支上游远程", name=name), "success")
         else:
-            self._set_status(tr("已取消默认推送远程"), "idle")
+            self._set_status(tr("已取消上游远程"), "idle")
 
     def _add_remote(self):
         if self._busy:
@@ -1094,9 +1091,9 @@ class RepoDetailPage(QWidget):
             return
         self._targets.discard(name)
         self._save_targets()
-        if self._default_remote == name:
-            gitrepo.set_push_default(self._path, "")
-            self._default_remote = ""
+        if self._upstream_remote == name:
+            gitrepo.unset_upstream(self._path)
+            self._upstream_remote = ""
         self._set_status(tr("已移除远程 {name}", name=name), "success")
         self._after_change()
 
@@ -1126,17 +1123,6 @@ class RepoDetailPage(QWidget):
             self._set_status(tr("还没有选择批量推送目标"), "idle")
             return
         self._verified(lambda: self._begin_push(names))
-
-    def _push_default(self):
-        if self._busy or self._repo is None:
-            return
-        if self._repo.detached:
-            self._set_status(tr("当前处于游离 HEAD，无法推送"), "error")
-            return
-        if not self._default_remote:
-            self._set_status(tr("还没有设置默认推送远程"), "idle")
-            return
-        self._verified(lambda: self._begin_push([self._default_remote]))
 
     def _push_one(self, name: str):
         if self._busy or self._repo is None:
