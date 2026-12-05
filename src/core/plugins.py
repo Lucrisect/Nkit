@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 from PySide6.QtCore import QThread, Signal
 
-from . import store
+from . import runtime, store
 from .config import Config
 from .i18n import language as ui_language
 from .i18n import tr
@@ -255,25 +255,18 @@ def download_plugin(info: PluginInfo, cancel=None, progress=None) -> Path:
 
 # ---------------- 写入 / 卸载 ----------------
 
-def _elevated(params: str) -> bool:
-    """用 UAC 拉起同一程序的插件助手；返回是否成功发起。"""
+def _elevated(params: str) -> tuple[bool, str]:
+    """用 UAC 拉起同一程序的插件助手；返回是否成功发起与失败原因。"""
     if sys.platform != "win32":
-        return False
-    import ctypes
-    if getattr(sys, "frozen", False):
-        exe, args = sys.executable, []
-    else:
-        exe = sys.executable
-        pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-        if os.path.isfile(pyw):
-            exe = pyw
-        args = [os.path.abspath(sys.argv[0])]
+        return False, tr("当前系统不支持自动提权")
+    exe, args = runtime.launch_command()
     line = " ".join('"%s"' % a for a in args + ["--plugin-helper", params])
-    try:
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, line, None, 0)
-    except Exception:
-        return False
-    return int(rc) > 32
+    ok, code = runtime.request_elevation(exe, line)
+    if ok:
+        return True, ""
+    if code == 1223:                    # ERROR_CANCELLED
+        return False, tr("已取消管理员授权")
+    return False, tr("无法请求管理员权限（错误码 {code}）", code=code)
 
 
 def _run_helper(op: str, **fields) -> tuple[bool, str]:
@@ -287,8 +280,10 @@ def _run_helper(op: str, **fields) -> tuple[bool, str]:
     payload = {"op": op, "result": str(result_path), **fields}
     with request:
         json.dump(payload, request, ensure_ascii=False)
-    if not _elevated(request.name):
-        return False, tr("已取消管理员授权")
+    ok, err = _elevated(request.name)
+    if not ok:
+        Path(request.name).unlink(missing_ok=True)
+        return False, err
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if result_path.is_file():

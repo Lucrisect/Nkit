@@ -12,6 +12,8 @@ import time
 
 from PySide6.QtCore import QThread, Signal
 
+from . import runtime
+
 TASK_NAME = "Nkit"
 TRAY_FLAG = "--tray"        # 自启时只驻留托盘，不弹主窗口
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -20,13 +22,8 @@ _WIN32 = sys.platform == "win32"
 
 def command_line() -> str:
     """任务要跑的命令行：打包后直接跑 exe，源码运行则优先用 pythonw 加脚本路径。"""
-    if getattr(sys, "frozen", False):
-        return '"%s" %s' % (sys.executable, TRAY_FLAG)
-    exe = sys.executable
-    pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    if os.path.isfile(pyw):
-        exe = pyw
-    return '"%s" "%s" %s' % (exe, os.path.abspath(sys.argv[0]), TRAY_FLAG)
+    exe, args = runtime.launch_command()
+    return " ".join('"%s"' % p for p in [exe] + args + [TRAY_FLAG])
 
 
 def create_args() -> list[str]:
@@ -57,14 +54,9 @@ def _run_elevated(args) -> bool:
     """弹一次 UAC 执行 schtasks；取消返回 False。"""
     if not _WIN32:
         return False
-    import ctypes
     params = subprocess.list2cmdline(args)
-    try:
-        rc = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", "schtasks.exe", params, None, 0)   # SW_HIDE
-    except Exception:
-        return False
-    return int(rc) > 32
+    ok, _ = runtime.request_elevation("schtasks.exe", params)
+    return ok
 
 
 def set_enabled(on: bool) -> bool:

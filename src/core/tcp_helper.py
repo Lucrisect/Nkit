@@ -17,7 +17,7 @@ import uuid
 from PySide6.QtCore import QCoreApplication, QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from . import tcp_block
+from . import runtime, tcp_block
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONNECT_TIMEOUT_MS = 15000       # 等助手进程起来的时长（含 UAC 确认）
@@ -262,23 +262,11 @@ class NeighborClient:
         """用 UAC 拉起同一程序的助手分支；返回是否成功发起。"""
         if sys.platform != "win32":
             return False
-        import ctypes
-        if getattr(sys, "frozen", False):
-            exe, args = sys.executable, []
-        else:
-            exe = sys.executable
-            pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-            if os.path.isfile(pyw):
-                exe = pyw
-            args = [os.path.abspath(sys.argv[0])]
+        exe, args = runtime.launch_command()
         params = " ".join('"%s"' % a for a in args + ["--tcp-helper",
                                                       self.pipe_name, self.token])
-        try:
-            rc = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", exe, params, None, 0)   # SW_HIDE
-        except Exception:
-            return False
-        return int(rc) > 32          # ShellExecuteW 约定：>32 为成功
+        ok, _ = runtime.request_elevation(exe, params)
+        return ok
 
     def _connect(self) -> bool:
         deadline = time.monotonic() + CONNECT_TIMEOUT_MS / 1000.0

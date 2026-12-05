@@ -460,6 +460,9 @@ _EN: dict[str, str] = {
     "插件校验失败（sha256 不匹配）":
         "Plugin verification failed (sha256 mismatch)",
     "已取消管理员授权": "Administrator authorization was cancelled",
+    "无法请求管理员权限（错误码 {code}）":
+        "Failed to request administrator permission (error {code})",
+    "当前系统不支持自动提权": "Automatic elevation is not supported on this system",
     "等待管理员操作超时": "Timed out waiting for the administrator operation",
     "源文件校验失败": "Source file verification failed",
     "目标不是文件": "Target is not a file",
