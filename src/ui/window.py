@@ -22,6 +22,8 @@ from ..core.update import fetch_manifest, is_newer
 from .repo_page import GitConfigPage, HomePage, RepoPage, SourcesPage, scan_service
 from .repo_detail import RepoDetailPage
 from .tcp_page import TcpBlockPage
+from .toolbox_page import MsixIconPage, ToolboxPage
+from .plugins_page import PluginDetailPage, PluginsPage
 from .update_dialog import UpdateDialog
 
 ZOOM_MS = 240        # 最大化/还原展开收起动画时长
@@ -513,6 +515,23 @@ class NavButton(QWidget):
                 p.drawLine(QPointF(x0, y0 + cw), QPointF(x0 + cw, y0 + cw)),
             ),
             'shield': lambda: p.drawPath(self._shield_path(cw, x0, y0)),
+            'grid': lambda: (
+                p.drawRoundedRect(QRectF(x0, y0, cw * 0.42, cw * 0.42), 1, 1),
+                p.drawRoundedRect(QRectF(x0 + cw * 0.58, y0, cw * 0.42, cw * 0.42), 1, 1),
+                p.drawRoundedRect(QRectF(x0, y0 + cw * 0.58, cw * 0.42, cw * 0.42), 1, 1),
+                p.drawRoundedRect(QRectF(x0 + cw * 0.58, y0 + cw * 0.58,
+                                         cw * 0.42, cw * 0.42), 1, 1),
+            ),
+            'plug': lambda: (
+                p.drawLine(QPointF(x0 + cw * 0.28, y0),
+                           QPointF(x0 + cw * 0.28, y0 + cw * 0.22)),
+                p.drawLine(QPointF(x0 + cw * 0.72, y0),
+                           QPointF(x0 + cw * 0.72, y0 + cw * 0.22)),
+                p.drawRoundedRect(QRectF(x0 + cw * 0.12, y0 + cw * 0.22,
+                                         cw * 0.76, cw * 0.46), 1.5, 1.5),
+                p.drawLine(QPointF(x0 + cw / 2, y0 + cw * 0.68),
+                           QPointF(x0 + cw / 2, y0 + cw)),
+            ),
         }
         paths.get(self.icon_path or 'doc', paths['doc'])()
 
@@ -601,17 +620,25 @@ class Sidebar(QWidget):
             self.nav_items.append(nb)
             lay.addWidget(nb)
 
-        # 「TCP」分栏：压制功能独立分组，位于 Git 之后、设置/关于之上
-        self._tcp_top = QSpacerItem(1, _SIDE_SEC_GAP)
-        lay.addItem(self._tcp_top)
-        tcp_section = QLabel(tr("TCP"))
-        tcp_section.setObjectName("SectionLabel")
-        tcp_section.setContentsMargins(19, 0, 0, 0)
-        lay.addWidget(tcp_section)
-        self._tcp_label = tcp_section
-        self._tcp_bot = QSpacerItem(1, _SIDE_BOT_MAC)
-        lay.addItem(self._tcp_bot)
-        nb = NavButton("tcp", tr("压制"), "shield")
+        # 「拓展」分栏：工具箱、TCP 压制与插件等扩展功能
+        self._ext_top = QSpacerItem(1, _SIDE_SEC_GAP)
+        lay.addItem(self._ext_top)
+        ext_section = QLabel(tr("拓展"))
+        ext_section.setObjectName("SectionLabel")
+        ext_section.setContentsMargins(19, 0, 0, 0)
+        lay.addWidget(ext_section)
+        self._ext_label = ext_section
+        self._ext_bot = QSpacerItem(1, _SIDE_BOT_MAC)
+        lay.addItem(self._ext_bot)
+        nb = NavButton("toolbox", tr("工具箱"), "grid")
+        nb.clicked_signal.connect(self.navigate_signal)
+        self.nav_items.append(nb)
+        lay.addWidget(nb)
+        nb = NavButton("tcp", tr("TCP压制"), "shield")
+        nb.clicked_signal.connect(self.navigate_signal)
+        self.nav_items.append(nb)
+        lay.addWidget(nb)
+        nb = NavButton("plugins", tr("插件"), "plug")
         nb.clicked_signal.connect(self.navigate_signal)
         self.nav_items.append(nb)
         lay.addWidget(nb)
@@ -633,9 +660,10 @@ class Sidebar(QWidget):
         """热切换语言后刷新侧栏文案。"""
         self._section_label.setText(tr("导航"))
         self._git_label.setText(tr("Git"))
-        self._tcp_label.setText(tr("TCP"))
+        self._ext_label.setText(tr("拓展"))
         labels = {"home": "首页", "config": "配置", "sources": "仓库",
-                  "repos": "推送", "tcp": "压制", "settings": "设置", "about": "关于"}
+                  "repos": "推送", "tcp": "TCP压制", "toolbox": "工具箱",
+                  "plugins": "插件", "settings": "设置", "about": "关于"}
         for nb in self.nav_items:
             nb.label = tr(labels[nb.key])
             nb.update()
@@ -649,7 +677,7 @@ class Sidebar(QWidget):
         self._sec_top.changeSize(1, _SIDE_TOP_WIN if win else _SIDE_TOP_MAC)
         self._sec_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self._git_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
-        self._tcp_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
+        self._ext_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self.layout().activate()
         self.update()
 
@@ -1749,6 +1777,10 @@ class AppWindow(QWidget):
         self.home_page = None
         self.about_page = None
         self.tcp_page = None
+        self.toolbox_page = None
+        self.msix_page = None
+        self.plugins_page = None
+        self.plugin_detail = None
         self._sensitive_busy = False   # 关闭二次校验的验证进行中，防止重复触发
         for item in self.sidebar.nav_items:
             if item.key == "settings":
@@ -1773,6 +1805,14 @@ class AppWindow(QWidget):
             elif item.key == "tcp":
                 p = TcpBlockPage()
                 self.tcp_page = p
+            elif item.key == "toolbox":
+                p = ToolboxPage()
+                self.toolbox_page = p
+                p.feature_requested.connect(self._open_tool_feature)
+            elif item.key == "plugins":
+                p = PluginsPage()
+                self.plugins_page = p
+                p.detail_requested.connect(self._open_plugin_detail)
             else:
                 p = ContentArea(item.label, tr("自定义功能待填充"))
             self.add_page(item.key, p)
@@ -1789,6 +1829,21 @@ class AppWindow(QWidget):
         self.repo_detail.back_requested.connect(lambda: self._switch_page("sources"))
         if self.sources_page is not None:
             self.sources_page.open_repo_requested.connect(self._open_repo_detail)
+
+        # 工具箱子功能：同样不在侧栏出现，返回时回到工具箱
+        self.msix_page = MsixIconPage()
+        self.add_page("toolbox_msix", self.msix_page)
+        self.msix_page.back_requested.connect(
+            lambda: self._switch_page("toolbox", back=True))
+
+        # 插件详情：由插件列表点入，返回时回到插件列表
+        self.plugin_detail = PluginDetailPage()
+        self.add_page("plugins_detail", self.plugin_detail)
+        self.plugin_detail.back_requested.connect(
+            lambda: self._switch_page("plugins", back=True))
+        if self.plugins_page is not None:
+            self.plugin_detail.changed.connect(
+                lambda: self.plugins_page.reload(force=False))
 
         # 内容区顶部透明拖拽条（仅 macOS 自绘顶栏使用）
         self._topdrag = TopDragBar(self)
@@ -1877,10 +1932,10 @@ class AppWindow(QWidget):
                 w.move(0, 0)
         self._switch_widgets = None
 
-    def _switch_page(self, key: str):
+    def _switch_page(self, key: str, back: bool = False):
         for item in self.sidebar.nav_items:
             item.set_active(item.key == key)
-        self._show_page(key)
+        self._show_page(key, back=back)
 
     def _open_repo_detail(self, target):
         """从仓库页进入详情：侧栏高亮仍留在「仓库」。"""
@@ -1889,7 +1944,24 @@ class AppWindow(QWidget):
             item.set_active(item.key == "sources")
         self._show_page("repo_detail")
 
-    def _show_page(self, key: str):
+    def _open_tool_feature(self, key: str):
+        """从工具箱进入子功能：侧栏高亮仍留在「工具箱」。"""
+        if key != "msix":
+            return
+        for item in self.sidebar.nav_items:
+            item.set_active(item.key == "toolbox")
+        self._show_page("toolbox_msix")
+
+    def _open_plugin_detail(self, entry: dict):
+        """从插件列表进入详情：侧栏高亮仍留在「插件」。"""
+        if self.plugin_detail is None:
+            return
+        self.plugin_detail.open(entry)
+        for item in self.sidebar.nav_items:
+            item.set_active(item.key == "plugins")
+        self._show_page("plugins_detail")
+
+    def _show_page(self, key: str, back: bool = False):
         if key not in self.pages or self.stack.currentWidget() is self.pages[key]:
             return
         # 防抖：上一轮过渡仍在播放时（并非因中途停止而残留透明效果/位移），
@@ -1904,8 +1976,10 @@ class AppWindow(QWidget):
         self._switch_widgets = [old, new]
         SHIFT = 30          # 滑移距离(px)，对齐 github.io 的温和幅度
         MS = 200            # 单段动画时长
+        # 进入下一级时旧页左移、新页自右滑入；返回上级时方向相反
+        dx = 1 if back else -1
 
-        # ---- 阶段1：旧页向左滑出并淡出 ----
+        # ---- 阶段1：旧页向退出方向滑出并淡出 ----
         old_eff = QGraphicsOpacityEffect(old)
         old.setGraphicsEffect(old_eff)
         a1 = QVariantAnimation(old)
@@ -1915,15 +1989,15 @@ class AppWindow(QWidget):
         a1.setEasingCurve(QEasingCurve.OutCubic)
 
         def f1(t):
-            old.move(-int(SHIFT * t), 0)
+            old.move(int(dx * SHIFT * t), 0)
             old_eff.setOpacity(1.0 - t)
         a1.valueChanged.connect(f1)
 
-        # ---- 阶段2：新页自右滑入并淡入（旧页退场完成后开始）----
+        # ---- 阶段2：新页自另一侧滑入并淡入（旧页退场完成后开始）----
         def _play_in():
             new_eff = QGraphicsOpacityEffect(new)
             new.setGraphicsEffect(new_eff)
-            new.move(SHIFT, 0)
+            new.move(-dx * SHIFT, 0)
             new_eff.setOpacity(0.0)
             self.stack.setCurrentWidget(new)
             a2 = QVariantAnimation(new)
@@ -1933,7 +2007,7 @@ class AppWindow(QWidget):
             a2.setEasingCurve(QEasingCurve.OutCubic)
 
             def f2(t):
-                new.move(int(SHIFT * (1 - t)), 0)
+                new.move(int(-dx * SHIFT * (1 - t)), 0)
                 new_eff.setOpacity(t)
 
             def finish_a2():
@@ -1981,6 +2055,14 @@ class AppWindow(QWidget):
             self.repo_detail.apply_style()
         if self.tcp_page is not None:
             self.tcp_page.apply_style()
+        if self.toolbox_page is not None:
+            self.toolbox_page.update()
+        if self.msix_page is not None:
+            self.msix_page.apply_style()
+        if self.plugins_page is not None:
+            self.plugins_page.apply_style()
+        if self.plugin_detail is not None:
+            self.plugin_detail.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
         self.settings_page.select("style", key)
@@ -2043,6 +2125,14 @@ class AppWindow(QWidget):
             self.home_page.update()
         if self.tcp_page is not None:
             self.tcp_page.retranslate()
+        if self.toolbox_page is not None:
+            self.toolbox_page.retranslate()
+        if self.msix_page is not None:
+            self.msix_page.retranslate()
+        if self.plugins_page is not None:
+            self.plugins_page.retranslate()
+        if self.plugin_detail is not None:
+            self.plugin_detail.retranslate()
         if self._tray is not None:
             self._tray_show_action.setText(tr("显示主界面"))
             self._tray_quit_action.setText(tr("退出程序"))
@@ -2088,6 +2178,14 @@ class AppWindow(QWidget):
             self.repo_detail.apply_style()
         if self.tcp_page is not None:
             self.tcp_page.apply_style()
+        if self.toolbox_page is not None:
+            self.toolbox_page.update()
+        if self.msix_page is not None:
+            self.msix_page.apply_style()
+        if self.plugins_page is not None:
+            self.plugins_page.apply_style()
+        if self.plugin_detail is not None:
+            self.plugin_detail.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
         self.settings_page.select("theme", key)
@@ -2270,6 +2368,12 @@ class AppWindow(QWidget):
             self._autostart_worker.wait(2000)
         if self.tcp_page is not None:
             self.tcp_page.shutdown()
+        if self.msix_page is not None:
+            self.msix_page.shutdown()
+        if self.plugins_page is not None:
+            self.plugins_page.shutdown()
+        if self.plugin_detail is not None:
+            self.plugin_detail.shutdown()
         if self.repo_page is not None:
             self.repo_page.shutdown()
         self.repo_detail.shutdown()

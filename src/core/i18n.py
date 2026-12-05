@@ -318,6 +318,7 @@ _EN: dict[str, str] = {
     # ---- TCP 压制 ----
     "TCP": "TCP",
     "压制": "Block",
+    "TCP压制": "TCP Block",
     "TCP 压制": "TCP Block",
     "阻断指定设备经本机热点上网":
         "Block selected devices from using the hotspot",
@@ -391,6 +392,78 @@ _EN: dict[str, str] = {
     "开机自启": "Launch at startup",
     "开机自启设置失败，请检查计划任务。":
         "Failed to update the startup task.",
+
+    # ---- 拓展 / 工具箱 ----
+    "拓展": "Extensions",
+    "工具箱": "Toolbox",
+    "拓展功能集合，选一个工具开始": "A set of extra tools — pick one to start",
+    "可用工具": "Available tools",
+    "MSIX 图标生成": "MSIX icon generator",
+    "拖入一张 PNG，一次生成 40 张 MSIX 打包图标":
+        "Drop a PNG to generate 40 MSIX packaging icons at once",
+    "按商店打包规范生成全套尺寸图标":
+        "Generate the full icon set required by the Store package spec",
+    "拖拽 PNG 图片到此处": "Drop a PNG image here",
+    "也可以点击选择图片": "or click to choose an image",
+    "点击或拖入可更换图片": "Click or drop another image to replace",
+    "选择 PNG 图片": "Choose a PNG image",
+    "已选择: {name}": "Selected: {name}",
+    "提示：选择较大尺寸的源图片效果最佳":
+        "Tip: larger source images produce better results",
+    "文件名前缀": "File name prefix",
+    "如: myapp": "e.g. myapp",
+    "清除": "Clear",
+    "选择保存位置并生成图标": "Choose location and generate icons",
+    "等待中…": "Waiting…",
+    "转换中…": "Converting…",
+    "请先拖入 PNG 图片": "Please drop a PNG image first",
+    "请输入文件名前缀": "Please enter a file name prefix",
+    "成功生成 {count} 张图标 · 保存至: {path}":
+        "Generated {count} icons · Saved to: {path}",
+    "生成失败: {error}": "Generation failed: {error}",
+
+    # ---- 插件 ----
+    "插件": "Plugins",
+    "安装与更新扩展工具，安装状态保存在本机":
+        "Install and update extended tools; install state is stored locally",
+    "正在获取插件清单…": "Fetching plugin list…",
+    "暂无可用插件": "No plugins available",
+    "共 {count} 个插件": "{count} plugins",
+    "版本 {version}": "Version {version}",
+    "可更新": "Update available",
+    "已安装": "Installed",
+    "未安装": "Not installed",
+    "图片加载中…": "Loading image…",
+    "暂无预览图": "No preview image",
+    "图片加载失败": "Failed to load image",
+    "插件详情": "Plugin details",
+    "版本 {version} · {status}": "Version {version} · {status}",
+    "安装位置: {path}": "Install location: {path}",
+    "安装": "Install",
+    "更新到 {version}": "Update to {version}",
+    "卸载": "Uninstall",
+    "再次点击确认卸载": "Click again to confirm",
+    "正在下载并安装…": "Downloading and installing…",
+    "正在下载…": "Downloading…",
+    "正在下载 {percent}%": "Downloading {percent}%",
+    "正在安装…（如弹出提示请允许管理员权限）":
+        "Installing… (allow the administrator prompt if it appears)",
+    "正在卸载…（如弹出提示请允许管理员权限）":
+        "Uninstalling… (allow the administrator prompt if it appears)",
+    "正在卸载…": "Uninstalling…",
+    "操作失败: {err}": "Operation failed: {err}",
+    "操作成功": "Done",
+    "无法获取插件清单: {err}": "Failed to fetch plugin list: {err}",
+    "插件清单未提供下载地址": "The plugin manifest has no download URL",
+    "无法下载插件: {err}": "Failed to download the plugin: {err}",
+    "已取消下载": "Download cancelled",
+    "插件校验失败（sha256 不匹配）":
+        "Plugin verification failed (sha256 mismatch)",
+    "已取消管理员授权": "Administrator authorization was cancelled",
+    "等待管理员操作超时": "Timed out waiting for the administrator operation",
+    "源文件校验失败": "Source file verification failed",
+    "目标不是文件": "Target is not a file",
+    "未知的插件操作": "Unknown plugin operation",
 }
 
 _current = LANG_ZH

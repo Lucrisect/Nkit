@@ -1,4 +1,5 @@
 PySide6==6.12.0
+Pillow==13.0.0
 winrt-runtime==4.1.0
 winrt-Windows.Security.Credentials.UI==4!10.0.28000.2957
 winrt-Windows.Networking==4!10.0.28000.2957

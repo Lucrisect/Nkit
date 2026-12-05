@@ -195,10 +195,23 @@ def _serve_instance(win):
     _ipc_server = server
 
 
+def _plugin_helper_arg():
+    """解析 --plugin-helper <请求文件>；非插件助手进程返回 None。"""
+    try:
+        i = sys.argv.index("--plugin-helper")
+        return sys.argv[i + 1]
+    except (ValueError, IndexError):
+        return None
+
+
 def main():
     helper = _helper_args()
     if helper:
         sys.exit(run_tcp_helper(*helper))
+    plugin_helper = _plugin_helper_arg()
+    if plugin_helper:
+        from src.core.plugins import run_helper
+        sys.exit(run_helper(plugin_helper))
     _set_app_id()
     app = QApplication(sys.argv)
     if not _claim_instance():

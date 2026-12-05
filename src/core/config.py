@@ -8,3 +8,5 @@ class Config:
 
     # 更新清单托管于 GitHub Pages（首行为版本号，后跟哈希/下载地址/更新日志）
     UPDATE_URL = "https://lisseldee.github.io/version/nkit"
+    # 插件清单：按块列出插件名称、版本、介绍、图片、下载地址、sha256 与安装方式
+    PLUGIN_URL = "https://lisseldee.github.io/nkit/plugins"
