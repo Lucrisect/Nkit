@@ -52,9 +52,25 @@ _EN: dict[str, str] = {
         "Placeholder area — custom modules can go here",
 
     # ---- 首页 ----
-    "仓库总览：数量、待推送与本地/远程状态":
-        "Overview: totals, pending pushes and local/remote status",
+    "当前状态一览，各功能从左侧进入":
+        "Current status overview; open features from the sidebar",
+    "系统资源": "System resources",
+    "过去 60 秒": "Last 60s",
+    "内存": "Memory",
+    "显卡": "GPU",
+    "显存": "VRAM",
+    "磁盘": "Disk",
+    "网络": "Network",
+    "读": "Read",
+    "写": "Write",
+    "下行": "Down",
+    "上行": "Up",
+    "不可用": "Unavailable",
     "仓库总数": "Repositories",
+    "不一致": "Diverged",
+    "状态": "Status",
+    "还没有添加": "Not added yet",
+    "到「仓库」页添加仓库或文件夹": "Add repositories or folders on the Sources page",
     "待推送": "Pending",
     "本地/远程不一致": "Diverged",
     "未配置远程": "No remote",

@@ -1817,10 +1817,9 @@ class AppWindow(QWidget):
                 p = ContentArea(item.label, tr("自定义功能待填充"))
             self.add_page(item.key, p)
 
-        # 首页复用压制线程做 TCP 概览；点击 TCP 卡片切到压制页
+        # 首页复用压制线程做 TCP 概览；功能入口统一走侧栏
         if self.tcp_page is not None and self.home_page is not None:
             self.home_page.attach_tcp_worker(self.tcp_page.worker)
-            self.home_page.tcp_requested.connect(lambda: self._switch_page("tcp"))
             self.tcp_page.worker.device_event.connect(self._on_device_event)
 
         # 仓库详情：不在侧栏出现，由「仓库」页的条目点开，返回时回到仓库页
@@ -2376,6 +2375,8 @@ class AppWindow(QWidget):
             self.plugin_detail.shutdown()
         if self.repo_page is not None:
             self.repo_page.shutdown()
+        if self.home_page is not None:
+            self.home_page.shutdown()
         self.repo_detail.shutdown()
         scan_service().shutdown()
         if self._tray is not None:
