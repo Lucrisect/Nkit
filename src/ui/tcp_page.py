@@ -14,11 +14,14 @@ from PySide6.QtCore import (
     QByteArray, QEasingCurve, QPointF, QPropertyAnimation, Property, QRectF, Qt,
     QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPalette, QPen, QShortcut,
+)
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QWidget
 
 from ..core import oui, store, tcp_block, theme
 from ..core.i18n import tr
+from .repo_detail import MiniButton
 
 NOTIFY_ON, NOTIFY_OFF = "on", "off"
 MANUAL_KEY = "tcp_manual_macs"
@@ -556,7 +559,9 @@ class _DeviceList(QWidget):
 
 
 class TcpBlockPage(QWidget):
-    """TCP 压制页：页面隐藏只停上报，扫描与压制仍在后台继续。"""
+    """TCP 压制页：作为工具箱子页使用，返回时回到工具箱。"""
+
+    back_requested = Signal()
 
     PAD = 20
     GAP = _PANEL_GAP
@@ -578,6 +583,12 @@ class TcpBlockPage(QWidget):
         self._lx = self._left_w = self._rx = self._right_w = 0.0
         self._notify_label_r = QRectF()
         self.setFocusPolicy(Qt.ClickFocus)
+
+        self._back = MiniButton(tr("返回"), parent=self)
+        self._back.clicked.connect(self.back_requested)
+        self._esc = QShortcut(QKeySequence("Escape"), self)
+        self._esc.setContext(Qt.WindowShortcut)
+        self._esc.activated.connect(self.back_requested)
 
         self._list = _DeviceList(self)
         self._list.changed.connect(self._sync_targets)
@@ -720,6 +731,7 @@ class TcpBlockPage(QWidget):
                                    int(right_w), max(60, int(h - 32)))
 
     def resizeEvent(self, e):
+        self._back.move(30, 30)
         self._layout()
         super().resizeEvent(e)
 
@@ -736,6 +748,7 @@ class TcpBlockPage(QWidget):
         """刷新标题、按钮、列头与状态文案；按钮宽度随文字变化，需重排一次。"""
         self.title = tr("TCP 压制")
         self.subtitle = tr("阻断指定设备经本机热点上网")
+        self._back.set_text(tr("返回"))
         self._refresh_btn.set_text(tr("刷新"))
         self._add_btn.set_text(tr("添加"))
         self._start_btn.set_text(tr("开始压制"))
@@ -908,7 +921,8 @@ class TcpBlockPage(QWidget):
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(left, top, w, 30), Qt.AlignVCenter | Qt.AlignLeft, self.title)
+        p.drawText(QRectF(self._back.x() + self._back.width() + 12, top, w, 30),
+                   Qt.AlignVCenter | Qt.AlignLeft, self.title)
         sf = QFont(self.font())
         sf.setPointSize(10)
         p.setFont(sf)

@@ -1,6 +1,6 @@
 """
 工具箱页
-左侧「拓展」下的功能入口列表，以及 MSIX 图标生成工具页。
+工具入口列表与 MSIX、TCP 压制子页。
 Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
 Licensed under the GNU General Public License v3.0.
 """
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
-    QColor, QFont, QKeySequence, QPainter, QPalette, QPen, QShortcut,
+    QColor, QFont, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QShortcut,
 )
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -45,11 +45,11 @@ class _FeatureRow(QWidget):
     activated = Signal()
     H = 76
 
-    def __init__(self, title: str, desc: str, index: int = 1, parent=None):
+    def __init__(self, title: str, desc: str, icon: str = "image", parent=None):
         super().__init__(parent)
         self.title = title
         self.desc = desc
-        self.index = index
+        self.icon = icon
         self._hover = False
         self.setFixedHeight(self.H)
         self.setCursor(Qt.PointingHandCursor)
@@ -85,27 +85,32 @@ class _FeatureRow(QWidget):
             p.setBrush(theme.st("nav_hover", dark))
             p.drawRoundedRect(QRectF(0, 0, w, h), 8, 8)
 
-        # 序号在最前，图标暂时保留
-        f = QFont(self.font())
-        f.setPointSize(9)
-        p.setFont(f)
-        p.setPen(theme.st("placeholder", dark))
-        p.drawText(QRectF(14, h / 2 - 10, 26, 20), Qt.AlignCenter, str(self.index))
-
-        # 图标底：强调色的淡色方块 + 图片图形
-        box = QRectF(48, (h - 36) / 2, 36, 36)
+        # 图标底：强调色的淡色方块，内部按工具类型画图形
+        box = QRectF(14, (h - 34) / 2, 34, 34)
         bg = QColor(accent)
         bg.setAlpha(28 if dark else 20)
         p.setPen(Qt.NoPen)
         p.setBrush(bg)
         p.drawRoundedRect(box, 8, 8)
-        p.setPen(QPen(accent, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawRoundedRect(box.adjusted(9, 10, -9, -9), 2, 2)
-        p.drawLine(box.left() + 11, box.bottom() - 10, box.left() + 17, box.top() + 17)
-        p.drawLine(box.left() + 17, box.top() + 17, box.right() - 10, box.bottom() - 10)
-        p.setBrush(accent)
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(QPointF(box.right() - 13, box.top() + 11), 2.2, 2.2)
+
+        cx, cy = box.center().x(), box.center().y()
+        p.setPen(QPen(accent, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        if self.icon == "block":
+            # 圆圈加斜杠：压制/阻断
+            p.drawEllipse(QPointF(cx, cy), 6.8, 6.8)
+            p.drawLine(QPointF(cx - 4.8, cy - 4.8), QPointF(cx + 4.8, cy + 4.8))
+        else:
+            # 图片：用于 MSIX 图标生成的源图
+            r = QRectF(cx - 8, cy - 6, 16, 12)
+            p.drawRoundedRect(r, 2.5, 2.5)
+            mountain = QPainterPath()
+            mountain.moveTo(r.left() + 2.4, r.bottom() - 2.6)
+            mountain.lineTo(cx - 2.0, cy - 1.0)
+            mountain.lineTo(cx + 1.6, r.bottom() - 4.2)
+            mountain.lineTo(cx + 4.2, r.bottom() - 6.0)
+            p.drawPath(mountain)
+            p.drawEllipse(QPointF(r.right() - 4.6, r.top() + 3.8), 1.4, 1.4)
 
         # 名称与说明
         tf = QFont(self.font())
@@ -113,13 +118,13 @@ class _FeatureRow(QWidget):
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(98, 14, w - 142, 22), Qt.AlignVCenter | Qt.AlignLeft,
+        p.drawText(QRectF(64, 14, w - 116, 22), Qt.AlignVCenter | Qt.AlignLeft,
                    self.title)
         df = QFont(self.font())
         df.setPointSize(9)
         p.setFont(df)
         p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(98, 38, w - 142, 20), Qt.AlignVCenter | Qt.AlignLeft,
+        p.drawText(QRectF(64, 38, w - 116, 20), Qt.AlignVCenter | Qt.AlignLeft,
                    self.desc)
 
         # 右侧箭头
@@ -136,28 +141,40 @@ class ToolboxPage(QWidget):
     """工具箱：列出可用的小工具，点击进入对应功能页。"""
 
     feature_requested = Signal(str)
+    ROW_GAP = 8
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.title = tr("工具箱")
         self.subtitle = tr("拓展功能集合，选一个工具开始")
-        self._row = _FeatureRow(
-            tr("MSIX 图标生成"),
-            tr("拖入一张 PNG，一次生成 40 张 MSIX 打包图标"), 1, self)
-        self._row.activated.connect(lambda: self.feature_requested.emit("msix"))
+        self._rows = [
+            _FeatureRow(tr("MSIX 图标生成"),
+                        tr("拖入一张 PNG，一次生成 40 张 MSIX 打包图标"),
+                        "image", self),
+            _FeatureRow(tr("TCP 压制"),
+                        tr("阻断指定设备经本机热点上网"), "block", self),
+        ]
+        self._rows[0].activated.connect(lambda: self.feature_requested.emit("msix"))
+        self._rows[1].activated.connect(lambda: self.feature_requested.emit("tcp"))
 
     def resizeEvent(self, e):
         pr = _panel_rect(self)
-        self._row.setGeometry(int(pr.left()) + 10, int(pr.top()) + 26,
-                              int(pr.width()) - 20, _FeatureRow.H)
+        x, y = int(pr.left()) + 10, int(pr.top()) + 26
+        w = int(pr.width()) - 20
+        for row in self._rows:
+            row.setGeometry(x, y, w, _FeatureRow.H)
+            y += _FeatureRow.H + self.ROW_GAP
         super().resizeEvent(e)
 
     def retranslate(self):
         self.title = tr("工具箱")
         self.subtitle = tr("拓展功能集合，选一个工具开始")
-        self._row.retranslate(
+        self._rows[0].retranslate(
             tr("MSIX 图标生成"),
             tr("拖入一张 PNG，一次生成 40 张 MSIX 打包图标"))
+        self._rows[1].retranslate(
+            tr("TCP 压制"),
+            tr("阻断指定设备经本机热点上网"))
         self.update()
 
     def paintEvent(self, _):

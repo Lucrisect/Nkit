@@ -1,7 +1,6 @@
-"""界面文案国际化：以中文原文为键，支持中英文热切换。
-
-语言模式保存在 config.json 的 language 键：zh_CN / en_US / system；
-system 表示跟随系统语言，读取时按系统语言解析。
+"""
+界面文案国际化
+中文原文为键，支持中英文热切换。
 Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
 Licensed under the GNU General Public License v3.0.
 """
@@ -51,9 +50,14 @@ _EN: dict[str, str] = {
     "内容占位区 — 可在此放入自定义功能模块":
         "Placeholder area — custom modules can go here",
 
-    # ---- 首页 ----
+    # ---- 首页 / 工作台 ----
+    "工作台": "Workbench",
+    "系统": "System",
     "当前状态一览，各功能从左侧进入":
         "Current status overview; open features from the sidebar",
+    "系统资源实时占用，点右上角大头针固定到工作台":
+        "Live resource usage — pin a metric to your workbench",
+    "暂无关注项": "Nothing to show",
     "系统资源": "System resources",
     "过去 60 秒": "Last 60s",
     "内存": "Memory",
@@ -251,10 +255,11 @@ _EN: dict[str, str] = {
     # ---- 关于 ----
     "应用信息与运行环境": "Application information and runtime",
     "版本 {version}": "Version {version}",
-    "把分散在各处的 Git 仓库集中到一处：统一查看改动、管理远程、批量推送。":
-        "Unify your Git repositories: review changes, manage remotes and push in bulk.",
-    "所有 git 命令都在本机执行，不收集使用数据，也不会主动联网。":
-        "All git commands run locally. No usage data is collected.",
+    "开发者辅助管理工具，把日常开发事务集中到一处。":
+        "A developer utility that keeps everyday development tasks in one place.",
+    "所有操作均在本机执行，不收集使用数据，支持后台常驻与资源监控。":
+        "Everything runs locally. No usage data is collected; background tray and "
+        "resource monitoring included.",
     "作者": "Author",
     "开源协议": "License",
     "运行环境": "Runtime",

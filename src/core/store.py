@@ -1,7 +1,8 @@
-"""配置持久化：读写用户目录下的 ~/.nkit/config.json。
-
-只存少量偏好（界面风格、深浅色、上次扫描目录），因此用一个扁平的 JSON 对象，
-读取失败（文件缺失/JSON 损坏）时按空配置处理，写入失败静默忽略。
+"""
+配置持久化
+读写 ~/.nkit/config.json，保存界面与仓库偏好。
+Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Licensed under the GNU General Public License v3.0.
 """
 
 from __future__ import annotations

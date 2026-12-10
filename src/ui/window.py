@@ -1,3 +1,10 @@
+"""
+主窗口
+侧栏导航、页面堆栈、窗口动画与托盘行为。
+Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Licensed under the GNU General Public License v3.0.
+"""
+
 import os
 import sys
 import threading
@@ -18,9 +25,11 @@ from PySide6.QtWidgets import (
 from ..core import autostart, i18n, store, theme
 from ..core.config import Config
 from ..core.i18n import tr
+from ..core.sysmon import monitor_service
 from ..core.update import fetch_manifest, is_newer
 from .repo_page import GitConfigPage, HomePage, RepoPage, SourcesPage, scan_service
 from .repo_detail import RepoDetailPage
+from .resource_grid import StatusPage
 from .tcp_page import TcpBlockPage
 from .toolbox_page import MsixIconPage, ToolboxPage
 from .plugins_page import PluginDetailPage, PluginsPage
@@ -596,11 +605,26 @@ class Sidebar(QWidget):
         lay.addItem(self._sec_bot)
 
         self.nav_items = []
-        for key, label, ip in [("home", "首页", "home")]:
+        for key, label, ip in [("home", "工作台", "home")]:
             nb = NavButton(key, tr(label), ip)
             nb.clicked_signal.connect(self.navigate_signal)
             self.nav_items.append(nb)
             lay.addWidget(nb)
+
+        # 「系统」分栏：资源状态等系统级信息
+        self._sys_top = QSpacerItem(1, _SIDE_SEC_GAP)
+        lay.addItem(self._sys_top)
+        sys_section = QLabel(tr("系统"))
+        sys_section.setObjectName("SectionLabel")
+        sys_section.setContentsMargins(19, 0, 0, 0)
+        lay.addWidget(sys_section)
+        self._sys_label = sys_section
+        self._sys_bot = QSpacerItem(1, _SIDE_BOT_MAC)
+        lay.addItem(self._sys_bot)
+        nb = NavButton("sysstatus", tr("状态"), "pulse")
+        nb.clicked_signal.connect(self.navigate_signal)
+        self.nav_items.append(nb)
+        lay.addWidget(nb)
 
         # 「Git」分栏：仓库、推送归入独立分组
         self._git_top = QSpacerItem(1, _SIDE_SEC_GAP)
@@ -620,7 +644,7 @@ class Sidebar(QWidget):
             self.nav_items.append(nb)
             lay.addWidget(nb)
 
-        # 「拓展」分栏：工具箱、TCP 压制与插件等扩展功能
+        # 「拓展」分栏：工具箱与插件等扩展功能
         self._ext_top = QSpacerItem(1, _SIDE_SEC_GAP)
         lay.addItem(self._ext_top)
         ext_section = QLabel(tr("拓展"))
@@ -631,10 +655,6 @@ class Sidebar(QWidget):
         self._ext_bot = QSpacerItem(1, _SIDE_BOT_MAC)
         lay.addItem(self._ext_bot)
         nb = NavButton("toolbox", tr("工具箱"), "grid")
-        nb.clicked_signal.connect(self.navigate_signal)
-        self.nav_items.append(nb)
-        lay.addWidget(nb)
-        nb = NavButton("tcp", tr("TCP压制"), "shield")
         nb.clicked_signal.connect(self.navigate_signal)
         self.nav_items.append(nb)
         lay.addWidget(nb)
@@ -660,9 +680,10 @@ class Sidebar(QWidget):
         """热切换语言后刷新侧栏文案。"""
         self._section_label.setText(tr("导航"))
         self._git_label.setText(tr("Git"))
+        self._sys_label.setText(tr("系统"))
         self._ext_label.setText(tr("拓展"))
-        labels = {"home": "首页", "config": "配置", "sources": "仓库",
-                  "repos": "推送", "tcp": "TCP压制", "toolbox": "工具箱",
+        labels = {"home": "工作台", "config": "配置", "sources": "仓库",
+                  "repos": "推送", "sysstatus": "状态", "toolbox": "工具箱",
                   "plugins": "插件", "settings": "设置", "about": "关于"}
         for nb in self.nav_items:
             nb.label = tr(labels[nb.key])
@@ -677,6 +698,7 @@ class Sidebar(QWidget):
         self._sec_top.changeSize(1, _SIDE_TOP_WIN if win else _SIDE_TOP_MAC)
         self._sec_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self._git_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
+        self._sys_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self._ext_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self.layout().activate()
         self.update()
@@ -1204,12 +1226,12 @@ class AboutPage(ContentArea):
         p.setPen(theme.st("title_text", dark))
         p.drawText(QRectF(x, dy, outer_w, 22), Qt.AlignLeft | Qt.AlignVCenter,
                    fm_info.elidedText(
-                       tr("把分散在各处的 Git 仓库集中到一处：统一查看改动、管理远程、批量推送。"),
+                       tr("开发者辅助管理工具，把日常开发事务集中到一处。"),
                        Qt.ElideRight, int(outer_w)))
         p.setPen(theme.st("sub_text", dark))
         p.drawText(QRectF(x, dy + 22, outer_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
                    fm_info.elidedText(
-                       tr("所有 git 命令都在本机执行，不收集使用数据，也不会主动联网。"),
+                       tr("所有操作均在本机执行，不收集使用数据，支持后台常驻与资源监控。"),
                        Qt.ElideRight, int(outer_w)))
 
         # 分隔线
@@ -1776,6 +1798,7 @@ class AppWindow(QWidget):
         self.config_page = None
         self.home_page = None
         self.about_page = None
+        self.status_page = None
         self.tcp_page = None
         self.toolbox_page = None
         self.msix_page = None
@@ -1793,6 +1816,9 @@ class AppWindow(QWidget):
             elif item.key == "home":
                 p = HomePage()
                 self.home_page = p
+            elif item.key == "sysstatus":
+                p = StatusPage()
+                self.status_page = p
             elif item.key == "config":
                 p = GitConfigPage()
                 self.config_page = p
@@ -1802,9 +1828,6 @@ class AppWindow(QWidget):
             elif item.key == "repos":
                 p = RepoPage()
                 self.repo_page = p
-            elif item.key == "tcp":
-                p = TcpBlockPage()
-                self.tcp_page = p
             elif item.key == "toolbox":
                 p = ToolboxPage()
                 self.toolbox_page = p
@@ -1817,11 +1840,6 @@ class AppWindow(QWidget):
                 p = ContentArea(item.label, tr("自定义功能待填充"))
             self.add_page(item.key, p)
 
-        # 首页复用压制线程做 TCP 概览；功能入口统一走侧栏
-        if self.tcp_page is not None and self.home_page is not None:
-            self.home_page.attach_tcp_worker(self.tcp_page.worker)
-            self.tcp_page.worker.device_event.connect(self._on_device_event)
-
         # 仓库详情：不在侧栏出现，由「仓库」页的条目点开，返回时回到仓库页
         self.repo_detail = RepoDetailPage()
         self.add_page("repo_detail", self.repo_detail)
@@ -1829,11 +1847,20 @@ class AppWindow(QWidget):
         if self.sources_page is not None:
             self.sources_page.open_repo_requested.connect(self._open_repo_detail)
 
-        # 工具箱子功能：同样不在侧栏出现，返回时回到工具箱
+        # 工具箱子功能：MSIX 与 TCP 压制，返回时回到工具箱
         self.msix_page = MsixIconPage()
         self.add_page("toolbox_msix", self.msix_page)
         self.msix_page.back_requested.connect(
             lambda: self._switch_page("toolbox", back=True))
+
+        self.tcp_page = TcpBlockPage()
+        self.add_page("toolbox_tcp", self.tcp_page)
+        self.tcp_page.back_requested.connect(
+            lambda: self._switch_page("toolbox", back=True))
+        # 工作台复用压制线程，仅用于展示运行中的 TCP 状态行
+        if self.home_page is not None:
+            self.home_page.attach_tcp_worker(self.tcp_page.worker)
+        self.tcp_page.worker.device_event.connect(self._on_device_event)
 
         # 插件详情：由插件列表点入，返回时回到插件列表
         self.plugin_detail = PluginDetailPage()
@@ -1945,11 +1972,12 @@ class AppWindow(QWidget):
 
     def _open_tool_feature(self, key: str):
         """从工具箱进入子功能：侧栏高亮仍留在「工具箱」。"""
-        if key != "msix":
+        target = {"msix": "toolbox_msix", "tcp": "toolbox_tcp"}.get(key)
+        if target is None:
             return
         for item in self.sidebar.nav_items:
             item.set_active(item.key == "toolbox")
-        self._show_page("toolbox_msix")
+        self._show_page(target)
 
     def _open_plugin_detail(self, entry: dict):
         """从插件列表进入详情：侧栏高亮仍留在「插件」。"""
@@ -2122,6 +2150,8 @@ class AppWindow(QWidget):
             self.about_page.retranslate()
         if self.home_page is not None:
             self.home_page.update()
+        if self.status_page is not None:
+            self.status_page.retranslate()
         if self.tcp_page is not None:
             self.tcp_page.retranslate()
         if self.toolbox_page is not None:
@@ -2375,8 +2405,7 @@ class AppWindow(QWidget):
             self.plugin_detail.shutdown()
         if self.repo_page is not None:
             self.repo_page.shutdown()
-        if self.home_page is not None:
-            self.home_page.shutdown()
+        monitor_service().shutdown()
         self.repo_detail.shutdown()
         scan_service().shutdown()
         if self._tray is not None:

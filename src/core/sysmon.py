@@ -10,13 +10,17 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
+from collections import deque
 from dataclasses import dataclass
 
 import psutil
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
 _MB = 1024.0 * 1024.0
 _IDLE_MS = 1000          # 采样间隔
+
+HIST_LEN = 60            # 折线保留的采样点数（约 1 分钟）
+HIST_KEYS = ("cpu", "mem", "gpu", "vram", "disk_r", "disk_w", "net_d", "net_u")
 _PDH_FMT_DOUBLE = 0x00000200
 _PDH_MORE_DATA = 0x800007D2
 _PDH_OK = 0x00000000
@@ -215,7 +219,7 @@ class Sampler:
 
 
 class MonitorWorker(QThread):
-    """后台采样线程：首页可见时启动，隐藏或退出时停止。"""
+    """后台采样线程：首次启动后常驻，供工作台与状态页共用。"""
 
     sampled = Signal(object)                # Sample
 
@@ -240,3 +244,65 @@ class MonitorWorker(QThread):
         self.requestInterruption()
         if self.isRunning():
             self.wait(1500)
+
+
+class MonitorService(QObject):
+    """全局资源采样：只起一个线程，两个页面订阅同一份数据与历史。
+
+    历史窗口放在服务里，页面切换不会清空或重画，折线始终连续。
+    """
+
+    sampled = Signal(object)                # Sample
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._monitor: MonitorWorker | None = None
+        self.last: Sample | None = None
+        self.hist = {k: deque(maxlen=HIST_LEN) for k in HIST_KEYS}
+
+    def running(self) -> bool:
+        return self._monitor is not None
+
+    def ensure_started(self):
+        """首次调用时启动线程，之后复用；页面反复切换不会重启采样。"""
+        if self._monitor is not None:
+            return
+        self._monitor = MonitorWorker(self)
+        self._monitor.sampled.connect(self._on_sample)
+        self._monitor.start()
+
+    def _on_sample(self, sample: Sample):
+        self.last = sample
+        h = self.hist
+        h["cpu"].append(sample.cpu)
+        h["mem"].append(sample.mem)
+        if sample.gpu is not None:
+            h["gpu"].append(sample.gpu)
+        if sample.vram is not None:
+            h["vram"].append(sample.vram / (1024.0 ** 3))
+        h["disk_r"].append(sample.disk_read)
+        h["disk_w"].append(sample.disk_write)
+        h["net_d"].append(sample.net_down)
+        h["net_u"].append(sample.net_up)
+        self.sampled.emit(sample)
+
+    def shutdown(self):
+        """退出程序时停止线程并清空历史，避免 QThread 运行中被销毁。"""
+        worker, self._monitor = self._monitor, None
+        if worker is not None:
+            worker.sampled.disconnect(self._on_sample)
+            worker.stop()
+            worker.deleteLater()
+        self.last = None
+        for series in self.hist.values():
+            series.clear()
+
+
+_service: MonitorService | None = None
+
+
+def monitor_service() -> MonitorService:
+    global _service
+    if _service is None:
+        _service = MonitorService()
+    return _service

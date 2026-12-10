@@ -1,16 +1,15 @@
-"""仓库页：目录选择、仓库列表，以及在原条目位置展开的推送详情。
-
-视觉完全沿用模板的主题取色，交互按 PRD：
-列表条目右侧箭头 → 条目原位展开详情 → 绿色上箭确认（系统 PIN 校验后推送）/ 红色叉取消。
+"""
+仓库页
+目录与仓库列表，以及在原条目位置展开的推送详情。
+Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Licensed under the GNU General Public License v3.0.
 """
 
 from __future__ import annotations
 
 import datetime
-import math
 import sys
 import zlib
-from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -29,7 +28,8 @@ from PySide6.QtWidgets import (
 from ..core import gitrepo, store, theme, verify
 from ..core.gitrepo import RemoteBranch, RepoInfo
 from ..core.i18n import tr
-from ..core.sysmon import MonitorWorker
+from ..core.sysmon import monitor_service
+from .resource_grid import ResourceGrid, pinned_metrics
 
 # 仓库无 icon.ico 时，用名称首字母生成头像底色
 _AVATAR_COLORS = (
@@ -120,17 +120,6 @@ def _is_dark(widget: QWidget) -> bool:
 
 def _elide(painter: QPainter, text: str, width: float) -> str:
     return painter.fontMetrics().elidedText(text, Qt.ElideRight, int(width))
-
-
-def _nice_max(value: float) -> float:
-    """把折线纵轴上限抬到 1/2/5×10^n，避免刻度出现 0.37 这类零碎值。"""
-    if value <= 0:
-        return 1.0
-    base = 10 ** math.floor(math.log10(value))
-    for step in (1, 2, 5, 10):
-        if value <= step * base:
-            return step * base
-    return value
 
 
 def _gap_text(rb: RemoteBranch) -> tuple[str, QColor]:
@@ -2927,11 +2916,8 @@ class GitConfigPage(QWidget):
             self._editor.setGeometry(rect.toRect().adjusted(-6, 4, 6, -4))
 
 
-_HIST_LEN = 60         # 首页折线保留的采样点数（约 1 分钟）
-
-
 class HomePage(QWidget):
-    """首页：只汇总仓库推送与 TCP 压制的当前状态，功能入口统一放在侧栏。"""
+    """工作台：Git 概览、压制状态与固定的资源指标。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2941,19 +2927,17 @@ class HomePage(QWidget):
         self._tcp_worker = None
         self._tcp_rows: list[dict] = []
         self._tcp_stamp = "--:--:--"
-        self._monitor: MonitorWorker | None = None
-        self._last = None                 # 最近一次 Sample
-        self._hover = None                # (卡片键, 距最新点的索引)
-        self._hist = {k: deque(maxlen=_HIST_LEN) for k in
-                      ("cpu", "mem", "gpu", "vram", "disk_r", "disk_w",
-                       "net_d", "net_u")}
-        self.setMouseTracking(True)      # 折线悬浮读数
+        self._stats_top = 0.0
+        self._grid = ResourceGrid(self)
+        self._grid.hide()
+        self._grid.pins_changed.connect(self._on_pins_changed)
         # 与推送页共用同一次扫描，切页不会重复跑 git
         scan_service().finished.connect(self._on_scan_done)
         scan_service().changed.connect(self._on_scan_done)
+        self._relayout()
 
     def attach_tcp_worker(self, worker):
-        """接管 TCP 页的压制线程做概览数据源，不另起扫描。"""
+        """接管 TCP 页的压制线程，仅用于工作台状态行展示。"""
         self._tcp_worker = worker
         worker.devices_ready.connect(self._on_tcp_devices)
         worker.log.connect(self._on_tcp_change)
@@ -2988,57 +2972,43 @@ class HomePage(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self._refresh()
-        self._start_monitor()
+        monitor_service().ensure_started()
+        self._relayout()
         if self._tcp_worker is not None:
             self._tcp_worker.set_visible(True, "home")
             self._tcp_worker.poke()
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self._hover = None
-        self.setCursor(Qt.ArrowCursor)
         if self._tcp_worker is not None:
             self._tcp_worker.set_visible(False, "home")
 
-    def shutdown(self):
-        """退出前收敛资源采样线程。"""
-        self._stop_monitor()
+    def resizeEvent(self, e):
+        self._relayout()
+        super().resizeEvent(e)
 
-    def _start_monitor(self):
-        """首次进入后常驻采样：切到其他页面数据也继续累积，切回来即最新值。"""
-        if self._monitor is not None:
-            return
-        self._monitor = MonitorWorker(self)
-        self._monitor.sampled.connect(self._on_sample)
-        self._monitor.start()
-
-    def _stop_monitor(self):
-        worker, self._monitor = self._monitor, None
-        if worker is not None:
-            worker.sampled.disconnect(self._on_sample)
-            worker.stop()
-            worker.deleteLater()
-        self._last = None
-        self._hover = None
-        for series in self._hist.values():
-            series.clear()
-
-    def _on_sample(self, sample):
-        if self._monitor is None:
-            return
-        self._last = sample
-        h = self._hist
-        h["cpu"].append(sample.cpu)
-        h["mem"].append(sample.mem)
-        if sample.gpu is not None:
-            h["gpu"].append(sample.gpu)
-        if sample.vram is not None:
-            h["vram"].append(sample.vram / (1024.0 ** 3))
-        h["disk_r"].append(sample.disk_read)
-        h["disk_w"].append(sample.disk_write)
-        h["net_d"].append(sample.net_down)
-        h["net_u"].append(sample.net_up)
+    def _on_pins_changed(self, _pins):
+        # 固定项数量决定网格行数，需要重排 Git/状态行的位置
+        self._relayout()
         self.update()
+
+    def _relayout(self):
+        """按固定指标决定网格高度；没有固定项时不预留网格。"""
+        pins = pinned_metrics()
+        left, top, w = 30, 28, self.width() - 60
+        cards_top = top + 114
+        if not pins:
+            self._grid.hide()
+            self._stats_top = cards_top
+            return
+        rows = (len(pins) + 2) // 3
+        avail = self.height() - cards_top - 80 - 12
+        ch = max(96.0, min(150.0, avail / rows))
+        self._grid.set_keys(pins)
+        self._grid.set_row_height(ch)
+        self._grid.setGeometry(left, cards_top, int(w), int(rows * ch))
+        self._grid.show()
+        self._stats_top = cards_top + rows * ch + 12
 
     def _refresh(self):
         svc = scan_service()
@@ -3070,7 +3040,7 @@ class HomePage(QWidget):
         p.setFont(f)
         p.setPen(theme.st("title_text", dark))
         p.drawText(QRectF(left, top, w, 30), Qt.AlignVCenter | Qt.AlignLeft,
-                   _elide(p, tr("首页"), w))
+                   _elide(p, tr("工作台"), w))
 
         f.setPointSize(_SUB_PT)
         f.setBold(False)
@@ -3080,55 +3050,82 @@ class HomePage(QWidget):
                    _elide(p, tr("当前状态一览，各功能从左侧进入"), w))
 
         total, pending, diverge, no_remote = self._metrics()
+        running, devices, blocked, stamp = self._tcp_metrics()
         dash = self._scanning and not self._repos
         text_color = theme.st("title_text", dark)
-        muted = theme.st("sub_text", dark)
         border = theme.st("panel_border", dark)
 
-        # 资源卡在上，Git/TCP 状态行在下
         p.setPen(border)
         p.drawLine(left, top + 78, left + w, top + 78)
-        self._paint_resources(p, dark, left, top, w)
 
-        stats_top = self._resource_geometry()[-1]
-        p.setPen(border)
-        p.drawLine(left, stats_top, left + w, stats_top)
+        pins = pinned_metrics()
+        if pins:
+            lf = QFont(self.font())
+            lf.setPointSize(9)
+            lf.setBold(True)
+            p.setFont(lf)
+            p.setPen(theme.st("section_text", dark))
+            p.drawText(QRectF(left, top + 86, 120, 18),
+                       Qt.AlignLeft | Qt.AlignVCenter, tr("系统资源"))
+            sf = QFont(self.font())
+            sf.setPointSize(8)
+            p.setFont(sf)
+            p.setPen(theme.st("placeholder", dark))
+            p.drawText(QRectF(left, top + 86, w, 18),
+                       Qt.AlignRight | Qt.AlignVCenter, tr("过去 60 秒"))
+
         tag_f = QFont(self.font())
         tag_f.setPointSize(9)
         tag_f.setBold(True)
 
-        p.setFont(tag_f)
-        p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(left, stats_top + 10, 44, 20),
-                   Qt.AlignLeft | Qt.AlignVCenter, "Git")
-        if self._sources:
-            git_facts = [
-                (tr("仓库"), "—" if dash else str(total), text_color),
-                (tr("待推送"), "—" if dash else str(pending),
-                 _ORANGE if pending and not dash else text_color),
-                (tr("不一致"), "—" if dash else str(diverge), text_color),
-                (tr("未配置远程"), "—" if dash else str(no_remote), text_color),
+        # 只有拿到确实数据且存在待推送时才显示 Git 行，压制中才显示 TCP 行
+        show_git = pending > 0 and not dash
+        cursor = self._stats_top
+        if show_git:
+            p.setPen(border)
+            p.drawLine(left, cursor, left + w, cursor)
+            p.setFont(tag_f)
+            p.setPen(theme.st("section_text", dark))
+            p.drawText(QRectF(left, cursor + 10, 44, 20),
+                       Qt.AlignLeft | Qt.AlignVCenter, "Git")
+            if self._sources:
+                git_facts = [
+                    (tr("仓库"), "—" if dash else str(total), text_color),
+                    (tr("待推送"), "—" if dash else str(pending),
+                     _ORANGE if pending and not dash else text_color),
+                    (tr("不一致"), "—" if dash else str(diverge), text_color),
+                    (tr("未配置远程"), "—" if dash else str(no_remote), text_color),
+                ]
+            else:
+                git_facts = [(tr("仓库"), tr("还没有添加"), text_color)]
+            self._paint_facts(p, dark, left + 50, cursor + 10, git_facts)
+            cursor += 38
+
+        if running:
+            p.setPen(border)
+            p.drawLine(left, cursor, left + w, cursor)
+            p.setFont(tag_f)
+            p.setPen(theme.st("section_text", dark))
+            p.drawText(QRectF(left, cursor + 10, 44, 20),
+                       Qt.AlignLeft | Qt.AlignVCenter, "TCP")
+            tcp_facts = [
+                (tr("状态"), tr("压制中"), _GREEN),
+                (tr("热点设备"), str(devices), text_color),
+                (tr("已压制"), str(blocked), text_color),
+                (tr("最近刷新"), stamp, text_color),
             ]
-        else:
-            git_facts = [(tr("仓库"), tr("还没有添加"), text_color)]
-        self._paint_facts(p, dark, left + 50, stats_top + 10, git_facts)
+            self._paint_facts(p, dark, left + 50, cursor + 10, tcp_facts)
 
-        p.setPen(border)
-        p.drawLine(left, stats_top + 38, left + w, stats_top + 38)
-
-        running, devices, blocked, stamp = self._tcp_metrics()
-        p.setFont(tag_f)
-        p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(left, stats_top + 48, 44, 20),
-                   Qt.AlignLeft | Qt.AlignVCenter, "TCP")
-        tcp_facts = [
-            (tr("状态"), tr("压制中") if running else tr("已停止"),
-             _GREEN if running else muted),
-            (tr("热点设备"), str(devices), text_color),
-            (tr("已压制"), str(blocked), text_color),
-            (tr("最近刷新"), stamp, text_color),
-        ]
-        self._paint_facts(p, dark, left + 50, stats_top + 48, tcp_facts)
+        # 没有固定指标、也没有任何状态可报时，在内容区居中留一句占位
+        if not pins and not show_git and not running:
+            gf = QFont(self.font())
+            gf.setPointSize(9)
+            p.setFont(gf)
+            p.setPen(theme.st("placeholder", dark))
+            body_top = top + 78
+            p.drawText(QRectF(left, body_top, w,
+                              max(0, self.height() - body_top - 28)),
+                       Qt.AlignCenter, tr("暂无关注项"))
 
         p.end()
 
@@ -3149,283 +3146,3 @@ class HomePage(QWidget):
             p.setPen(color)
             p.drawText(QRectF(x, y, 240, 20), Qt.AlignLeft | Qt.AlignVCenter, value)
             x += QFontMetrics(vf).horizontalAdvance(value) + 22
-
-    # ---- 系统资源：两排折线卡 ----
-
-    def _resource_geometry(self) -> tuple[float, float, float, float, float, float]:
-        """(left, top, w, cards_top, card_h, stats_top)：无框网格与下方状态行共用。"""
-        left, top, w = 30, 28, self.width() - 60
-        cards_top = top + 114
-        # 底部给 Git/TCP 两行状态与留白让位；单格高度收紧，避免图表上下留白过大
-        avail = self.height() - cards_top - 80 - 12
-        ch = max(96.0, min(150.0, avail / 2))
-        stats_top = cards_top + 2 * ch + 12
-        return left, top, w, cards_top, ch, stats_top
-
-    def _resource_cards(self) -> list[dict]:
-        """六项指标的数据与版式；绘制与悬浮读数共用，避免两处几何不一致。"""
-        dark = _is_dark(self)
-        s = self._last
-        accent = theme.st("accent", dark)
-        h = self._hist
-        left, top, w, cards_top, ch, _ = self._resource_geometry()
-        cw = w / 3
-
-        def rect(col: int, row: int) -> QRectF:
-            return QRectF(left + col * cw, cards_top + row * ch, cw, ch)
-
-        gpu_ok = s is not None and s.gpu is not None
-        vram_ok = s is not None and s.vram is not None
-        return [
-            {"key": "cpu", "rect": rect(0, 0), "title": tr("CPU"), "dual": False,
-             "rows": [(accent, "", "—" if s is None else f"{s.cpu:.0f}%")],
-             "series": [(accent, h["cpu"])], "vmax": 100.0,
-             "fmt": lambda v: f"{v:.0f}%", "placeholder": False},
-            {"key": "mem", "rect": rect(1, 0), "title": tr("内存"), "dual": False,
-             "rows": [(accent, "", "—" if s is None else f"{s.mem:.0f}%")],
-             "series": [(accent, h["mem"])], "vmax": 100.0,
-             "fmt": lambda v: f"{v:.0f}%", "placeholder": False},
-            {"key": "disk", "rect": rect(2, 0), "title": tr("磁盘"), "dual": True,
-             "rows": [(accent, tr("读"), "—" if s is None else f"{s.disk_read:.1f} MB/s"),
-                      (_ORANGE, tr("写"),
-                       "—" if s is None else f"{s.disk_write:.1f} MB/s")],
-             "series": [(accent, h["disk_r"]), (_ORANGE, h["disk_w"])], "vmax": None,
-             "fmt": lambda v: f"{v:.1f} MB/s", "placeholder": False},
-            {"key": "gpu", "rect": rect(0, 1), "title": tr("显卡"), "dual": False,
-             "rows": [(accent, "", f"{s.gpu:.0f}%" if gpu_ok
-                       else ("—" if s is None else tr("不可用")))],
-             "series": [(accent, h["gpu"])], "vmax": 100.0,
-             "fmt": lambda v: f"{v:.0f}%", "placeholder": not gpu_ok},
-            {"key": "vram", "rect": rect(1, 1), "title": tr("显存"), "dual": False,
-             "rows": [(accent, "", f"{s.vram / 1024 ** 3:.1f} GB" if vram_ok
-                       else ("—" if s is None else tr("不可用")))],
-             "series": [(accent, h["vram"])], "vmax": None,
-             "fmt": lambda v: f"{v:.1f} GB", "placeholder": not vram_ok},
-            {"key": "net", "rect": rect(2, 1), "title": tr("网络"), "dual": True,
-             "rows": [(accent, tr("下行"),
-                       "—" if s is None else f"{s.net_down:.2f} MB/s"),
-                      (_ORANGE, tr("上行"),
-                       "—" if s is None else f"{s.net_up:.2f} MB/s")],
-             "series": [(accent, h["net_d"]), (_ORANGE, h["net_u"])], "vmax": None,
-             "fmt": lambda v: f"{v:.2f} MB/s", "placeholder": False},
-        ]
-
-    @staticmethod
-    def _plot_rect(r: QRectF, dual: bool) -> QRectF:
-        """折线区域：双值格顶部要给两行图例留位。"""
-        if dual:
-            return QRectF(r.left() + 16, r.top() + 50, r.width() - 32, r.height() - 64)
-        return QRectF(r.left() + 16, r.top() + 46, r.width() - 32, r.height() - 60)
-
-    def mouseMoveEvent(self, e):
-        """悬浮折线时定位到最近采样点，为绘制竖线与读数做准备。"""
-        if self._monitor is None:
-            super().mouseMoveEvent(e)
-            return
-        pos = e.position()
-        hover = None
-        for card in self._resource_cards():
-            plot = self._plot_rect(card["rect"], card["dual"])
-            if not plot.adjusted(-4, -4, 4, 4).contains(pos):
-                continue
-            count = max((len(vals) for _, vals in card["series"]), default=0)
-            if count >= 2:
-                step = plot.width() / max(1, _HIST_LEN - 1)
-                idx = int(round((plot.right() - pos.x()) / step))
-                hover = (card["key"], max(0, min(count - 1, idx)))
-            break
-        if hover != self._hover:
-            self._hover = hover
-            self.setCursor(Qt.CrossCursor if hover else Qt.ArrowCursor)
-            self.update()
-        super().mouseMoveEvent(e)
-
-    def leaveEvent(self, e):
-        if self._hover is not None:
-            self._hover = None
-            self.setCursor(Qt.ArrowCursor)
-            self.update()
-        super().leaveEvent(e)
-
-    def _paint_resources(self, p: QPainter, dark: bool, left: float, top: float,
-                         w: float):
-        """CPU/内存/显卡/显存/磁盘/网络，两排三列，各带 60 点折线。"""
-        if w < 360:
-            return
-        lf = QFont(self.font())
-        lf.setPointSize(9)
-        lf.setBold(True)
-        p.setFont(lf)
-        p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(left, top + 86, 120, 18),
-                   Qt.AlignLeft | Qt.AlignVCenter, tr("系统资源"))
-        sf = QFont(self.font())
-        sf.setPointSize(8)
-        p.setFont(sf)
-        p.setPen(theme.st("placeholder", dark))
-        p.drawText(QRectF(left, top + 86, w, 18),
-                   Qt.AlignRight | Qt.AlignVCenter, tr("过去 60 秒"))
-
-        # 无框网格：只保留横竖细线，去掉卡片底与圆角
-        _, _, _, cards_top, ch, _ = self._resource_geometry()
-        p.setPen(theme.st("panel_border", dark))
-        p.drawLine(QPointF(left, cards_top), QPointF(left + w, cards_top))
-        p.drawLine(QPointF(left, cards_top + ch), QPointF(left + w, cards_top + ch))
-        for k in (1, 2):
-            x = left + w * k / 3
-            p.drawLine(QPointF(x, cards_top), QPointF(x, cards_top + 2 * ch))
-
-        cards = self._resource_cards()
-        for card in cards:
-            r = card["rect"]
-            if card["dual"]:
-                self._paint_dual(p, dark, r, card["title"], card["rows"], card["series"])
-            else:
-                self._paint_stat(p, dark, r, card["title"], card["rows"][0][2],
-                                 card["series"], card["vmax"], card["placeholder"])
-        if self._hover is not None:
-            self._paint_hover(p, dark, cards)
-
-    def _paint_hover(self, p: QPainter, dark: bool, cards: list[dict]):
-        """悬浮读数：竖线 + 各曲线圆点 + 数值气泡。"""
-        key, idx = self._hover
-        card = next((c for c in cards if c["key"] == key), None)
-        if card is None:
-            return
-        plot = self._plot_rect(card["rect"], card["dual"])
-        vmax = self._resolve_vmax(card["series"], card["vmax"])
-        step = plot.width() / max(1, _HIST_LEN - 1)
-        x = plot.right() - idx * step
-
-        p.setPen(QPen(theme.st("sub_text", dark), 1, Qt.DashLine))
-        p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
-
-        entries = []
-        for (color, label, _), (_color, vals) in zip(card["rows"], card["series"]):
-            if idx >= len(vals):
-                continue
-            value = vals[-1 - idx]
-            y = plot.bottom() - min(1.0, max(0.0, value / vmax)) * plot.height()
-            p.setPen(Qt.NoPen)
-            p.setBrush(color)
-            p.drawEllipse(QPointF(x, y), 2.6, 2.6)
-            prefix = f"{label} " if label else ""
-            entries.append((color, prefix + card["fmt"](value)))
-        if not entries:
-            return
-
-        font = QFont(self.font())
-        font.setPointSize(8)
-        p.setFont(font)
-        fm = QFontMetrics(font)
-        tw = max(fm.horizontalAdvance(text) for _, text in entries) + 26
-        th = 14 * len(entries) + 8
-        tx = max(plot.left() + 2, min(x + 10, plot.right() - tw - 2))
-        ty = plot.top() + 2
-        p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(QRectF(tx, ty, tw, th), 6, 6)
-        for i, (color, text) in enumerate(entries):
-            cy = ty + 11 + i * 14
-            p.setPen(Qt.NoPen)
-            p.setBrush(color)
-            p.drawEllipse(QPointF(tx + 8, cy), 2.0, 2.0)
-            p.setPen(theme.st("title_text", dark))
-            p.drawText(QRectF(tx + 14, cy - 7, tw - 18, 14),
-                       Qt.AlignLeft | Qt.AlignVCenter, text)
-
-    def _paint_stat(self, p: QPainter, dark: bool, r: QRectF, title: str, value: str,
-                    series, vmax: float | None, placeholder: bool = False):
-        """单值格：左上标题，右上当前值，下半折线。"""
-        tf = QFont(self.font())
-        tf.setPointSize(9)
-        tf.setBold(True)
-        p.setFont(tf)
-        p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(r.left() + 16, r.top() + 12, r.width() - 32, 18),
-                   Qt.AlignLeft | Qt.AlignVCenter, title)
-        vf = QFont(self.font())
-        vf.setPointSize(13)
-        vf.setBold(True)
-        p.setFont(vf)
-        p.setPen(theme.st("placeholder", dark) if placeholder
-                 else theme.st("title_text", dark))
-        p.drawText(QRectF(r.left() + 16, r.top() + 12, r.width() - 32, 20),
-                   Qt.AlignRight | Qt.AlignVCenter, value)
-        self._paint_lines(p, self._plot_rect(r, False), series, vmax, fill=True)
-
-    def _paint_dual(self, p: QPainter, dark: bool, r: QRectF, title: str,
-                    rows: list[tuple[QColor, str, str]], series):
-        """双值格：左上标题，右上两行图例（色点 + 名称 + 当前值）。"""
-        tf = QFont(self.font())
-        tf.setPointSize(9)
-        tf.setBold(True)
-        p.setFont(tf)
-        p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(r.left() + 16, r.top() + 11, 60, 16),
-                   Qt.AlignLeft | Qt.AlignVCenter, title)
-        vf = QFont(self.font())
-        vf.setPointSizeF(9.5)
-        vf.setBold(True)
-        lf = QFont(self.font())
-        lf.setPointSize(8)
-        fv, fl = QFontMetrics(vf), QFontMetrics(lf)
-        for i, (color, label, value) in enumerate(rows):
-            ry = r.top() + 11 + i * 16
-            vw = fv.horizontalAdvance(value)
-            p.setFont(vf)
-            p.setPen(theme.st("title_text", dark))
-            p.drawText(QRectF(r.right() - 16 - vw, ry, vw + 1, 16),
-                       Qt.AlignRight | Qt.AlignVCenter, value)
-            lw = fl.horizontalAdvance(label)
-            lx = r.right() - 16 - vw - 9 - lw
-            p.setFont(lf)
-            p.setPen(theme.st("sub_text", dark))
-            p.drawText(QRectF(lx, ry, lw + 1, 16), Qt.AlignRight | Qt.AlignVCenter, label)
-            p.setPen(Qt.NoPen)
-            p.setBrush(color)
-            p.drawEllipse(QPointF(lx - 6, ry + 8), 2.0, 2.0)
-        self._paint_lines(p, self._plot_rect(r, True), series, None)
-
-    @staticmethod
-    def _resolve_vmax(series, vmax: float | None) -> float:
-        """百分比卡固定 0–100；速率/显存按窗口峰值取整到 1/2/5×10^n。"""
-        if vmax is None:
-            peak = max((max(vals) for _, vals in series if vals), default=0.0)
-            vmax = _nice_max(peak)
-        return max(vmax, 1e-6)
-
-    def _paint_lines(self, p: QPainter, plot: QRectF, series, vmax: float | None,
-                     fill: bool = False):
-        """把采样点画成折线；新点贴右，不足 60 点时从右侧向左生长。"""
-        if plot.width() <= 2 or plot.height() <= 2:
-            return
-        vmax = self._resolve_vmax(series, vmax)
-        step = plot.width() / max(1, _HIST_LEN - 1)
-        for color, vals in series:
-            if len(vals) < 2:
-                continue
-            pts = []
-            for i, v in enumerate(vals):
-                x = plot.right() - (len(vals) - 1 - i) * step
-                y = plot.bottom() - min(1.0, max(0.0, v / vmax)) * plot.height()
-                pts.append((x, y))
-            path = QPainterPath()
-            path.moveTo(*pts[0])
-            for x, y in pts[1:]:
-                path.lineTo(x, y)
-            if fill:
-                area = QPainterPath()
-                area.moveTo(pts[0][0], plot.bottom())
-                for x, y in pts:
-                    area.lineTo(x, y)
-                area.lineTo(pts[-1][0], plot.bottom())
-                area.closeSubpath()
-                tint = QColor(color)
-                tint.setAlpha(26)
-                p.fillPath(area, tint)
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(path)
-
-
