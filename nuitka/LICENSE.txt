@@ -1,0 +1,11 @@
+﻿Nkit
+Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>
+
+本软件供个人合法使用，请勿用于任何违法用途。
+软件按"原样"提供，不附带任何明示或默示担保。
+本软件在本机运行，不收集使用数据。
+
+安装或使用本软件，即表示您已阅读并同意上述条款。
+
+开源协议：GNU General Public License v3.0
+https://www.gnu.org/licenses/gpl-3.0.txt

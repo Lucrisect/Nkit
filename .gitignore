@@ -3,7 +3,6 @@ __pycache__/
 .vs/
 docs/
 output/
-nuitka/
 wiki/
 old/
 dist/
@@ -12,6 +11,5 @@ data/
 environment/
 
 *.exe
-*.bat
 *.sh
 *.json

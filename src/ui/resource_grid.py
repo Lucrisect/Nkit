@@ -26,8 +26,12 @@ METRIC_KEYS = ("cpu", "mem", "disk", "gpu", "vram", "net")
 _ORANGE = QColor("#d99036")
 
 
-def _system_info() -> str:
-    """状态页顶部系统信息：名称、版本与架构，如「Windows 11 24H2 · 22631.4460 · x64」。"""
+def system_info(compact: bool = False) -> str:
+    """实时系统信息：名称、版本与架构。
+
+    例：「Windows 11 24H2 · 26100.8039 · x64」；compact 省略 build 号，
+    供关于页的窄列使用。
+    """
     import platform
 
     machine = (platform.machine() or "").lower()
@@ -63,7 +67,7 @@ def _system_info() -> str:
         head = "Windows 11" if build >= 22000 else "Windows 10"
     if display:
         head += f" {display}"
-    ver = f"{build}.{ubr}" if ubr else (str(build) if build else "")
+    ver = "" if compact else (f"{build}.{ubr}" if ubr else (str(build) if build else ""))
     return " · ".join(x for x in (head, ver, arch) if x)
 
 
@@ -481,7 +485,7 @@ class StatusPage(QWidget):
         super().__init__(parent)
         self.title = tr("状态")
         self.subtitle = tr("系统资源实时占用，点右上角大头针固定到工作台")
-        self._sysinfo = _system_info()
+        self._sysinfo = system_info()
         self._grid = ResourceGrid(self)
         self._grid.set_keys(METRIC_KEYS)
         self._grid.pins_changed.connect(lambda _pins: self._grid.update())

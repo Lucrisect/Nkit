@@ -29,7 +29,7 @@ from ..core.sysmon import monitor_service
 from ..core.update import fetch_manifest, is_newer
 from .repo_page import GitConfigPage, HomePage, RepoPage, SourcesPage, scan_service
 from .repo_detail import RepoDetailPage
-from .resource_grid import StatusPage
+from .resource_grid import StatusPage, system_info
 from .tcp_page import TcpBlockPage
 from .toolbox_page import MsixIconPage, ToolboxPage
 from .plugins_page import PluginDetailPage, PluginsPage
@@ -1080,6 +1080,8 @@ class AboutPage(ContentArea):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._clear_toast)
         self.update_checked.connect(self._on_update_checked)
+        # 启动时读一次系统信息，避免每次重绘都查注册表
+        self._env = system_info(compact=True)
 
     def _hit_at(self, pos) -> str:
         for key, rect in self._hits:
@@ -1245,7 +1247,7 @@ class AboutPage(ContentArea):
             ((tr("作者"), Config.APP_AUTHOR, ""),
              (tr("开源协议"), "GNU GPL-3.0", "")),
             ((tr("邮箱"), Config.APP_EMAIL, "mail"),
-             (tr("运行环境"), tr("Windows 10 / 11 · 64 位"), "")),
+             (tr("运行环境"), self._env, "")),
         ]
         fy = sep_y + 16
         for row in rows:
