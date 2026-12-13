@@ -28,7 +28,7 @@ _PDH_OK = 0x00000000
 
 @dataclass
 class Sample:
-    """一次采样的结果；速率为秒级换算值，显存为字节。"""
+    """一次采样的结果；速率为秒级换算值，显存与内存容量为字节。"""
 
     cpu: float
     mem: float
@@ -38,6 +38,10 @@ class Sample:
     disk_write: float
     net_up: float
     net_down: float
+    # 内存的已用/总量：界面要在百分比后面写「7.8/16 GB」，
+    # 用 psutil 的同一次读数，比「百分比 × 装机容量」更准（含系统保留扣减）
+    mem_used: float = 0.0
+    mem_total: float = 0.0
 
 
 if sys.platform == "win32":
@@ -192,7 +196,10 @@ class Sampler:
     def sample(self) -> Sample:
         now = time.monotonic()
         cpu = psutil.cpu_percent(None)
-        mem = psutil.virtual_memory().percent
+        vm = psutil.virtual_memory()
+        mem = vm.percent
+        mem_used = float(getattr(vm, "used", 0.0) or 0.0)
+        mem_total = float(getattr(vm, "total", 0.0) or 0.0)
         try:
             dio = psutil.disk_io_counters()
             nio = psutil.net_io_counters()
@@ -212,7 +219,8 @@ class Sampler:
         gpu, vram = self._gpu.read()
         return Sample(max(0.0, cpu), max(0.0, mem), gpu, vram,
                       max(0.0, read), max(0.0, write),
-                      max(0.0, up), max(0.0, down))
+                      max(0.0, up), max(0.0, down),
+                      mem_used, mem_total)
 
     def close(self):
         self._gpu.close()

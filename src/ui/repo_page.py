@@ -18,18 +18,20 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter,
-    QPainterPath, QPalette, QPen, QShortcut,
+    QPainterPath, QPen, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
-    QScrollArea, QScrollBar, QVBoxLayout, QWidget,
+    QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
+    QVBoxLayout, QWidget,
 )
 
 from ..core import gitrepo, store, theme, verify
 from ..core.gitrepo import RemoteBranch, RepoInfo
 from ..core.i18n import tr
 from ..core.sysmon import monitor_service
+from .buttons import CapsuleButton
 from .resource_grid import ResourceGrid, pinned_metrics
+from .scroll import SmoothScrollArea
 
 # 仓库无 icon.ico 时，用名称首字母生成头像底色
 _AVATAR_COLORS = (
@@ -47,10 +49,20 @@ _USER_FIELDS = (
     ("用户名", "user.name"),
     ("邮箱", "user.email"),
 )
-_USER_ROW_H = 46
+_USER_ROW_H = 48       # 扁平行高度：比旧卡片里的行更宽松
+_VALUE_W = 420         # 数值列最大宽度（右对齐）
+_LEFT = 30             # 内容左边距，与其它页一致
+_GROUP_TOP = 102       # 分组标题所在行的顶部
+_GROUP_H = 24          # 分组标题行高：与「环境」「工具箱」「插件」页同一基线
 
 _PANEL_TOP = 102
 _BAR_H = 46
+# 列表区版式：与「环境」「配置」「插件」页一致 —— 分组标题 + 细线 + 平铺内容，
+# 不再套一层圆角卡片（卡片套列表是最像 demo 的那种做法）
+_PAGE_MARGIN = 30
+_LIST_TITLE_H = 26
+_LIST_LINE_Y = _PANEL_TOP + _LIST_TITLE_H       # 128
+_LIST_BODY_TOP = _LIST_LINE_Y + 12              # 140
 
 # 一级条目 / 二级详情切换的过渡参数：与侧栏切页完全一致
 _DETAIL_SHIFT = 30      # 滑移距离(px)
@@ -110,16 +122,51 @@ def _avatar_index(name: str) -> int:
 
 
 def _is_dark(widget: QWidget) -> bool:
-    """与模板一致：优先使用设置里的深浅色，跟随系统时看顶层窗口调色板。"""
-    ov = theme.dark_override()
-    if ov is not None:
-        return ov
-    top = widget.window() or widget
-    return top.palette().color(QPalette.ColorRole.Window).lightness() < 128
+    """按最外层窗口判断深浅色，判断逻辑集中在 theme.is_dark。"""
+    return theme.is_dark(widget.window() or widget)
 
 
 def _elide(painter: QPainter, text: str, width: float) -> str:
     return painter.fontMetrics().elidedText(text, Qt.ElideRight, int(width))
+
+
+def _list_body_rect(page: QWidget) -> QRect:
+    """列表可视区：贴页边距，底部留 28px，滚动条与条目都在这里面。"""
+    return QRect(_PAGE_MARGIN, _LIST_BODY_TOP,
+                 max(0, page.width() - 2 * _PAGE_MARGIN),
+                 max(0, page.height() - _LIST_BODY_TOP - 28))
+
+
+def _paint_list_header(p: QPainter, page: QWidget, title: str, meta: str,
+                       btn: QWidget | None, dark: bool):
+    """列表标题行：分组标题 + 右侧统计 + 小号胶囊按钮 + 细线。
+
+    与「插件」「配置」页同一套语言，标题与右侧控件同一水平线，
+    细线在按钮左侧收住，不压按钮边框。
+    """
+    f = QFont(page.font())
+    f.setPointSize(11)
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(theme.st("title_text", dark))
+    p.drawText(QRectF(_PAGE_MARGIN, _PANEL_TOP, 260, _LIST_TITLE_H),
+               Qt.AlignVCenter | Qt.AlignLeft, title)
+
+    right = page.width() - _PAGE_MARGIN
+    if btn is not None:
+        right = btn.x() - 12
+    meta_w = max(0.0, right - _PAGE_MARGIN)
+    if meta:
+        f.setPointSize(9)
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(theme.st("sub_text", dark))
+        p.drawText(QRectF(_PAGE_MARGIN, _PANEL_TOP, meta_w, _LIST_TITLE_H),
+                   Qt.AlignVCenter | Qt.AlignRight, _elide(p, meta, meta_w))
+
+    p.setPen(QPen(theme.st("panel_border", dark), 1))
+    p.drawLine(QPointF(_PAGE_MARGIN, _LIST_LINE_Y + 0.5),
+               QPointF(right, _LIST_LINE_Y + 0.5))
 
 
 def _gap_text(rb: RemoteBranch) -> tuple[str, QColor]:
@@ -581,6 +628,7 @@ class RepoRow(QWidget):
         self._anim: QVariantAnimation | None = None
         self.setFixedHeight(_row_height(repo))
 
+        self._last = False         # 列表最后一行：不画底部分隔线
         self._icon: QIcon | None = None
         icon_path = repo.path / "icon.ico"
         if icon_path.is_file():
@@ -673,6 +721,12 @@ class RepoRow(QWidget):
         out.finished.connect(swap)
         out.start()
         self._anim = out
+
+    def set_last(self, on: bool):
+        """标记是否为列表末行：末行不画分隔线，避免列表底下多出一道毛边。"""
+        if on != self._last:
+            self._last = on
+            self.update()
 
     def _apply_repo(self, repo: RepoInfo):
         self.repo = repo
@@ -786,8 +840,9 @@ class RepoRow(QWidget):
             self._paint_remote_line(p, rb, y, w, dark)
             y += 19
 
-        p.setPen(theme.st("panel_border", dark))
-        p.drawLine(16, h - 1, w - 16, h - 1)
+        if not self._last:
+            p.setPen(theme.st("panel_border", dark))
+            p.drawLine(16, h - 1, w - 16, h - 1)
         p.restore()
         p.end()
 
@@ -1330,17 +1385,13 @@ class RepoPage(QWidget):
                 self._sources = [{"path": legacy, "kind": "folder"}]
                 store.save_repo_sources(self._sources)
 
-        self.refresh_btn = PillButton(tr("刷新"), self)
+        self.refresh_btn = CapsuleButton(tr("刷新"), small=True, parent=self)
         self.refresh_btn.clicked.connect(self._refresh)
-        self.refresh_btn.set_accept(bool(self._sources))
+        self.refresh_btn.set_enabled(bool(self._sources))
 
-        self.scroll = QScrollArea(self)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        # 纵向滚动条按需显示（内容超出时出现），样式在 apply_style 里定义
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.scroll.viewport().setAutoFillBackground(False)
+        self.scroll = SmoothScrollArea(self)
+        # 纵向滚动条按需显示（内容超出时出现），样式由浮层滚动条自己带
+        self._vbar = self.scroll.attach_overlay()
 
         self.empty = EmptyState(self)
         self.empty.btn.hide()   # 目录在「仓库」页添加，这里不给快捷入口
@@ -1359,22 +1410,16 @@ class RepoPage(QWidget):
         self.apply_style()
 
     # ---------- 几何与绘制 ----------
-    def _panel_rect(self) -> QRect:
-        return QRect(30, _PANEL_TOP, max(0, self.width() - 60),
-                     max(0, self.height() - _PANEL_TOP - 28))
-
     def _place_buttons(self):
-        """按当前按钮宽度靠右排列（语言切换后按钮宽度会变化）。"""
-        panel = self._panel_rect()
-        self.refresh_btn.move(panel.right() - self.refresh_btn.width() - 14,
-                              panel.top() + 7)
+        """按钮与列表标题同一水平线，右边缘对齐页边距（语言切换后宽度会变）。"""
+        b = self.refresh_btn
+        b.move(self.width() - _PAGE_MARGIN - b.width(),
+               _PANEL_TOP + (_LIST_TITLE_H - b.height()) // 2)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._place_buttons()
-        panel = self._panel_rect()
-        body = QRect(panel.left() + 1, panel.top() + _BAR_H,
-                     panel.width() - 2, panel.height() - _BAR_H - 1)
+        body = _list_body_rect(self)
         self.scroll.setGeometry(body)
         self.empty.setGeometry(body)
 
@@ -1402,13 +1447,7 @@ class RepoPage(QWidget):
         p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
                    _elide(p, tr("汇总「仓库」页登记的所有来源"), w))
 
-        panel = self._panel_rect()
-        r = theme.st("panel_radius", dark)
-        p.setPen(theme.st("panel_border", dark))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(QRectF(panel).adjusted(0.5, 0.5, -0.5, -0.5), r, r)
-
-        # 面板顶栏：来源数量与仓库总数 / 扫描状态
+        # 列表标题行：来源与仓库数右对齐在按钮左侧，细线收在按钮前
         if self._is_scanning():
             root_text = tr("正在扫描目录…")
         elif self._sources:
@@ -1416,33 +1455,15 @@ class RepoPage(QWidget):
                            sources=len(self._sources), repos=len(self._repos))
         else:
             root_text = tr("尚未添加仓库目录")
-        f = QFont(self.font())
-        f.setPointSize(8)
-        p.setFont(f)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(panel.left() + 18, panel.top() + 5,
-                          panel.width() - 272, _BAR_H - 10),
-                   Qt.AlignVCenter | Qt.AlignLeft,
-                   _elide(p, root_text, panel.width() - 272))
-
-        p.setPen(theme.st("panel_border", dark))
-        p.drawLine(panel.left() + 1, panel.top() + _BAR_H,
-                   panel.right() - 1, panel.top() + _BAR_H)
+        _paint_list_header(p, self, tr("仓库列表"), root_text,
+                           self.refresh_btn, dark)
         p.end()
 
     # ---------- 主题 ----------
     def apply_style(self):
-        dark = _is_dark(self)
-        handle = theme.st("sub_text", dark).name()
-        self.scroll.setStyleSheet(f"""
-            QScrollArea {{ background: transparent; border: none; }}
-            QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px 0; }}
-            QScrollBar::handle:vertical {{ background: {handle}; border-radius: 4px;
-                                          min-height: 28px; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent; }}
-        """)
+        self.scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }")
+        self._vbar.apply_style()
         self.empty.update()
         if self._holder is not None:
             for row in self._holder.findChildren(RepoRow):
@@ -1456,7 +1477,7 @@ class RepoPage(QWidget):
     def _sync_sources(self):
         """同步「仓库」页维护的来源列表，并刷新按钮可用状态。"""
         self._sources = store.repo_sources()
-        self.refresh_btn.set_accept(bool(self._sources))
+        self.refresh_btn.set_enabled(bool(self._sources))
 
     def _is_scanning(self) -> bool:
         return scan_service().scanning()
@@ -1486,7 +1507,7 @@ class RepoPage(QWidget):
         self.empty.set_scanning(True)
         self.empty.show()
         self.scroll.hide()
-        self.refresh_btn.set_accept(False)
+        self.refresh_btn.set_enabled(False)
         self._phase_timer.start()
         self.update()
 
@@ -1497,7 +1518,7 @@ class RepoPage(QWidget):
 
     def _apply_repos(self, repos: list, rebuild: bool = True):
         self._phase_timer.stop()
-        self.refresh_btn.set_accept(bool(self._sources))
+        self.refresh_btn.set_enabled(bool(self._sources))
         if rebuild:
             self._repos = sorted(self._apply_branch_choices(repos), key=_repo_order)
             self._rebuild_rows()
@@ -1558,11 +1579,15 @@ class RepoPage(QWidget):
         lay = QVBoxLayout(holder)
         lay.setContentsMargins(0, 4, 0, 4)
         lay.setSpacing(0)
+        rows: list[RepoRow] = []
         for repo in self._repos:
             row = RepoRow(repo, holder)
             row.open_requested.connect(self._open_detail)
             row.branch_requested.connect(self._switch_branch)
             lay.addWidget(row)
+            rows.append(row)
+        if rows:
+            rows[-1].set_last(True)
         lay.addStretch(1)
         self.scroll.setWidget(holder)
         self._holder = holder
@@ -2047,6 +2072,7 @@ class SourceRow(QWidget):
         self.expanded = expanded
         self._hot_remove = False
         self._hot_row = False
+        self._last = False         # 列表最后一行：不画底部分隔线
         self.setFixedHeight(self.H)
         self.setMouseTracking(True)
 
@@ -2150,9 +2176,16 @@ class SourceRow(QWidget):
         p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
         p.drawLine(QPointF(cx - d, cy + d), QPointF(cx + d, cy - d))
 
-        p.setPen(theme.st("panel_border", dark))
-        p.drawLine(16, h - 1, w - 16, h - 1)
+        if not self._last:
+            p.setPen(theme.st("panel_border", dark))
+            p.drawLine(16, h - 1, w - 16, h - 1)
         p.end()
+
+    def set_last(self, on: bool):
+        """标记是否为列表末行：末行不画分隔线。"""
+        if on != self._last:
+            self._last = on
+            self.update()
 
 
 class SourceRepoRow(QWidget):
@@ -2166,6 +2199,7 @@ class SourceRepoRow(QWidget):
         super().__init__(parent)
         self.repo = repo
         self._hot = False
+        self._last = False         # 目录下最后一个子条目：树形竖线到此收住
         self.setFixedHeight(self.H)
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
@@ -2213,10 +2247,10 @@ class SourceRepoRow(QWidget):
             p.setBrush(theme.st("nav_hover", dark))
             p.drawRect(0, 0, w, h)
 
-        # 树形引导线：与父级徽标的中心对齐
+        # 树形引导线：与父级徽标的中心对齐；末项只画到连接点，不留尾巴
         guide = theme.st("panel_border", dark)
         p.setPen(QPen(guide, 1))
-        p.drawLine(QPointF(39, 0), QPointF(39, h))
+        p.drawLine(QPointF(39, 0), QPointF(39, h / 2 if self._last else h))
         p.drawLine(QPointF(39, h / 2), QPointF(51, h / 2))
 
         # 状态文案（右对齐）
@@ -2257,45 +2291,6 @@ class SourceRepoRow(QWidget):
         p.end()
 
 
-class OverlayScrollBar(QScrollBar):
-    """浮在滚动区右侧的细滚动条：不占布局宽度，出现/消失都不会挤压内容。"""
-
-    WIDTH = 8
-
-    def __init__(self, area: QScrollArea):
-        super().__init__(Qt.Vertical, area)
-        self._area = area
-        self.setFixedWidth(self.WIDTH)
-        src = area.verticalScrollBar()
-        src.rangeChanged.connect(self._sync)
-        src.valueChanged.connect(self._from_area)
-        self.valueChanged.connect(self._to_area)
-        self.hide()
-
-    def resize_to_area(self):
-        a = self._area
-        self.setGeometry(a.width() - self.WIDTH - 6, 6,
-                         self.WIDTH, max(24, a.height() - 12))
-        self.raise_()
-
-    def _sync(self, lo: int, hi: int):
-        src = self._area.verticalScrollBar()
-        self.setRange(lo, hi)
-        self.setPageStep(src.pageStep())
-        self.setSingleStep(src.singleStep())
-        self.resize_to_area()
-        self.setVisible(hi > lo)
-
-    def _from_area(self, value: int):
-        if self.value() != value:
-            self.setValue(value)
-
-    def _to_area(self, value: int):
-        src = self._area.verticalScrollBar()
-        if src.value() != value:
-            src.setValue(value)
-
-
 class SourcesPage(QWidget):
     """仓库页：登记单个仓库目录，或添加整个文件夹自动扫描，可添加多个。"""
 
@@ -2304,23 +2299,20 @@ class SourcesPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self.add_repo_btn = PillButton(tr("添加仓库"), self)
+        self.add_repo_btn = CapsuleButton(tr("添加仓库"), primary=True,
+                                          small=True, parent=self)
         self.add_repo_btn.clicked.connect(self._add_repo)
 
         self.setAcceptDrops(True)
 
-        self.scroll = QScrollArea(self)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll = SmoothScrollArea(self)
         # 原生滚动条改为浮层：不占布局宽度，避免出现时把条目挤窄
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.viewport().setAutoFillBackground(False)
-        self._vbar = OverlayScrollBar(self.scroll)
+        self._vbar = self.scroll.attach_overlay()
         self.scroll.installEventFilter(self)
 
         self.empty = EmptyState(self, tr("添加仓库"))
-        self.empty.btn.clicked.connect(self._add_repo)
+        # 标题行右侧已有主按钮，空状态里不再重复放一个同样的按钮
+        self.empty.btn.hide()
         self.empty.set_text(tr("还没有添加仓库"),
                             tr("选择仓库或文件夹添加，也可直接把目录拖入窗口"))
 
@@ -2356,15 +2348,11 @@ class SourcesPage(QWidget):
         repo = next((r for r in scan_service().repos() if r.path == path), None)
         self.open_repo_requested.emit(repo if repo is not None else path)
 
-    def _panel_rect(self) -> QRect:
-        return QRect(30, _PANEL_TOP, max(0, self.width() - 60),
-                     max(0, self.height() - _PANEL_TOP - 28))
-
     def _place_buttons(self):
-        """按当前按钮宽度靠右排列（语言切换后按钮宽度会变化）。"""
-        panel = self._panel_rect()
-        self.add_repo_btn.move(panel.right() - self.add_repo_btn.width() - 14,
-                               panel.top() + 7)
+        """按钮与列表标题同一水平线，右边缘对齐页边距（语言切换后宽度会变）。"""
+        b = self.add_repo_btn
+        b.move(self.width() - _PAGE_MARGIN - b.width(),
+               _PANEL_TOP + (_LIST_TITLE_H - b.height()) // 2)
 
     def retranslate(self):
         """热切换语言后刷新按钮、空状态、来源行与提示。"""
@@ -2384,9 +2372,7 @@ class SourcesPage(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._place_buttons()
-        panel = self._panel_rect()
-        body = QRect(panel.left() + 1, panel.top() + _BAR_H,
-                     panel.width() - 2, panel.height() - _BAR_H - 1)
+        body = _list_body_rect(self)
         self.scroll.setGeometry(body)
         self.empty.setGeometry(body)
 
@@ -2414,12 +2400,6 @@ class SourcesPage(QWidget):
         p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
                    _elide(p, tr("添加仓库或目录（也可直接拖入），推送页会汇总显示其中的所有仓库"), w))
 
-        panel = self._panel_rect()
-        r = theme.st("panel_radius", dark)
-        p.setPen(theme.st("panel_border", dark))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(QRectF(panel).adjusted(0.5, 0.5, -0.5, -0.5), r, r)
-
         sources = store.repo_sources()
         if sources and scan_service().scanning():
             bar_text = tr("正在扫描 · 已添加 {n} 项", n=len(sources))
@@ -2427,34 +2407,16 @@ class SourcesPage(QWidget):
             bar_text = tr("已添加 {n} 项", n=len(sources))
         else:
             bar_text = tr("尚未添加仓库或目录")
-        f.setPointSize(8)
-        p.setFont(f)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(panel.left() + 18, panel.top() + 5,
-                          panel.width() - 292, _BAR_H - 10),
-                   Qt.AlignVCenter | Qt.AlignLeft, bar_text)
-
-        p.setPen(theme.st("panel_border", dark))
-        p.drawLine(panel.left() + 1, panel.top() + _BAR_H,
-                   panel.right() - 1, panel.top() + _BAR_H)
+        _paint_list_header(p, self, tr("来源列表"), bar_text,
+                           self.add_repo_btn, dark)
         p.end()
 
     def apply_style(self):
         dark = _is_dark(self)
-        # 浮层滚动条用半透明中性色，避免在浅/深色面板上显得突兀
-        sub = theme.st("sub_text", dark)
-        handle = f"rgba({sub.red()}, {sub.green()}, {sub.blue()}, 100)"
-        handle_hot = f"rgba({sub.red()}, {sub.green()}, {sub.blue()}, 170)"
-        self.scroll.setStyleSheet(f"""
-            QScrollArea {{ background: transparent; border: none; }}
-            QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px 0; }}
-            QScrollBar::handle:vertical {{ background: {handle}; border-radius: 4px;
-                                          min-height: 32px; }}
-            QScrollBar::handle:vertical:hover {{ background: {handle_hot}; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent; }}
-        """)
+        # 浮层滚动条自己带半透明中性色，这里只把滚动区刷成透明
+        self.scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }")
+        self._vbar.apply_style()
         self.add_repo_btn.update()
         self.empty.update()
         if self._holder is not None:
@@ -2618,6 +2580,7 @@ class SourcesPage(QWidget):
         lay = QVBoxLayout(holder)
         lay.setContentsMargins(0, 4, 0, 4)
         lay.setSpacing(0)
+        top_rows: list[SourceRow] = []
         for src in sources:
             path = Path(src["path"])
             key = self._key(src["path"])
@@ -2639,6 +2602,8 @@ class SourcesPage(QWidget):
                     child = SourceRepoRow(repo, box)
                     child.clicked.connect(self.open_repo_requested)
                     bl.addWidget(child)
+                if children:
+                    bl.itemAt(bl.count() - 1).widget()._last = True
                 if expanded:
                     box.setMaximumHeight(_BOX_MAX)
                 else:
@@ -2653,6 +2618,9 @@ class SourcesPage(QWidget):
             row.remove_requested.connect(self._remove)
             row.toggle_requested.connect(self._toggle)
             row.open_requested.connect(self._open_by_path)
+            top_rows.append(row)
+        if top_rows:
+            top_rows[-1].set_last(True)
         lay.addStretch(1)
 
         self.scroll.setWidget(holder)
@@ -2668,7 +2636,11 @@ class SourcesPage(QWidget):
 
 
 class GitConfigPage(QWidget):
-    """配置页：全局 Git 用户身份，点击数值即可修改。"""
+    """配置页：全局 Git 用户身份，点击数值即可修改。
+
+    与设置页同一套语言：分组标题 + 细线 + 扁平行，不套边框卡片；
+    数值右对齐，悬停时变强调色并出现下划线，提示统一写在行尾。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2687,31 +2659,24 @@ class GitConfigPage(QWidget):
         self._user_config = gitrepo.global_config()
         self.update()
 
-    def _panel_rect(self) -> QRectF:
-        """用户配置面板：位于页标题下方，高度随条目数收缩。"""
-        left, top = 30, _PANEL_TOP
-        height = 42 + _USER_ROW_H * len(_USER_FIELDS) + 32
-        avail = self.height() - top - 30
-        return QRectF(left, top, max(0, self.width() - 60),
-                      max(0.0, min(height, avail)))
+    # ---------- 布局 ----------
+    def _content_w(self) -> float:
+        return max(0.0, self.width() - 2 * _LEFT)
 
     def _rows(self) -> list[tuple[str, str, QRectF, QRectF]]:
         """返回 (键, 标题, 整行矩形, 数值矩形)，绘制与命中测试共用。"""
-        rect = self._panel_rect()
-        top = rect.top() + 42
-        avail = max(0.0, rect.bottom() - 32 - top)
-        row_h = min(float(_USER_ROW_H), avail / len(_USER_FIELDS))
+        y = _GROUP_TOP + _GROUP_H + 8
+        value_w = min(_VALUE_W, max(160.0, self._content_w() * 0.55))
         rows = []
-        y = top
         for title, key in _USER_FIELDS:
-            rows.append((
-                key, title,
-                QRectF(rect.left() + 10, y, rect.width() - 20, row_h),
-                QRectF(rect.left() + 120, y, rect.width() - 144, row_h),
-            ))
-            y += row_h
+            row = QRectF(_LEFT, y, self._content_w(), _USER_ROW_H)
+            value = QRectF(_LEFT + self._content_w() - value_w, y, value_w,
+                           _USER_ROW_H)
+            rows.append((key, title, row, value))
+            y += _USER_ROW_H
         return rows
 
+    # ---------- 绘制 ----------
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -2720,7 +2685,7 @@ class GitConfigPage(QWidget):
         p.setBrush(theme.st("content_bg", dark))
         p.drawRect(self.rect())
 
-        left, top, w = 30, 28, self.width() - 60
+        left, top, w = _LEFT, 28, self._content_w()
         f = QFont(self.font())
         f.setPointSize(_TITLE_PT)
         f.setBold(True)
@@ -2736,77 +2701,76 @@ class GitConfigPage(QWidget):
         p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
                    _elide(p, tr("全局 Git 用户身份，点击数值即可修改"), w))
 
-        self._paint_panel(p, dark)
-        p.end()
-
-    def _paint_panel(self, p: QPainter, dark: bool):
-        """读取自 git config --global，点击行内数值可直接修改。"""
-        rect = self._panel_rect()
-        if rect.height() < 90:
-            return
-        pr = theme.st("panel_radius", dark)
-        p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), pr, pr)
-
-        hf = QFont(self.font())
-        hf.setPointSize(11)
-        hf.setBold(True)
-        p.setFont(hf)
+        # 分组标题：与「环境」页同一基线
+        gf = QFont(self.font())
+        gf.setPointSize(11)
+        gf.setBold(True)
+        p.setFont(gf)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(rect.left() + 18, rect.top() + 10, rect.width() - 36, 24),
-                   Qt.AlignLeft | Qt.AlignVCenter, tr("用户配置"))
+        p.drawText(QRectF(left + 2, _GROUP_TOP, w - 2, _GROUP_H),
+                   Qt.AlignLeft | Qt.AlignVCenter, tr("用户身份"))
 
-        sf = QFont(self.font())
-        sf.setPointSize(9)
-        p.setFont(sf)
-        p.setPen(theme.st("placeholder", dark))
-        p.drawText(QRectF(rect.left() + 18, rect.top() + 10, rect.width() - 36, 24),
-                   Qt.AlignRight | Qt.AlignVCenter, tr("点击数值即可修改"))
-
-        line_y = rect.top() + 42
+        line_y = _GROUP_TOP + _GROUP_H
         p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.drawLine(QPointF(rect.left() + 18, line_y),
-                   QPointF(rect.right() - 18, line_y))
+        p.drawLine(QPointF(left, line_y), QPointF(left + w, line_y))
 
         lf = QFont(self.font())
-        lf.setPointSize(9)
-        vf = QFont(self.font())
-        vf.setPointSize(10)
+        lf.setPointSize(11)
+        vf = QFont(lf)
+        accent = theme.st("accent", dark)
         for key, title, row_rect, value_rect in self._rows():
-            if key == self._hover_key and key != self._editor_key:
+            hot = key == self._hover_key and key != self._editor_key
+            if hot:
                 p.setPen(Qt.NoPen)
                 p.setBrush(theme.st("nav_hover", dark))
-                p.drawRoundedRect(row_rect, theme.st("pill_radius", dark),
-                                  theme.st("pill_radius", dark))
+                p.drawRoundedRect(row_rect.adjusted(-6, 2, 6, -2), 8, 8)
+
             p.setFont(lf)
-            p.setPen(theme.st("sub_text", dark))
-            p.drawText(QRectF(row_rect.left() + 14, row_rect.top(), 96,
+            p.setPen(theme.st("title_text", dark))
+            p.drawText(QRectF(row_rect.left() + 2, row_rect.top(), 200,
                               row_rect.height()),
                        Qt.AlignLeft | Qt.AlignVCenter, tr(title))
             if key == self._editor_key:
                 continue
-            raw = self._user_config.get(key)
-            p.setFont(vf)
-            p.setPen(theme.st("placeholder", dark) if not raw
-                     else theme.st("title_text", dark))
-            text = QFontMetrics(vf).elidedText(
-                raw or tr("未配置"), Qt.ElideRight, int(value_rect.width()))
-            p.drawText(value_rect, Qt.AlignLeft | Qt.AlignVCenter, text)
 
+            raw = self._user_config.get(key, "")
+            p.setFont(vf)
+            if not raw:
+                p.setPen(theme.st("placeholder", dark))
+            elif hot:
+                p.setPen(accent)
+            else:
+                p.setPen(theme.st("title_text", dark))
+            fm = QFontMetrics(vf)
+            text = fm.elidedText(raw or tr("未配置"), Qt.ElideRight,
+                                 int(value_rect.width()) - 4)
+            p.drawText(value_rect, Qt.AlignRight | Qt.AlignVCenter, text)
+            if raw and hot:
+                # 悬停加下划线：说明这个值可以点
+                tw = min(value_rect.width(), fm.horizontalAdvance(text) + 2)
+                y = value_rect.center().y() + 10
+                p.setPen(QPen(accent, 1))
+                p.drawLine(QPointF(value_rect.right() - tw, y),
+                           QPointF(value_rect.right(), y))
+
+        rows = self._rows()
+        footer_y = rows[-1][2].bottom() + 8 if rows else line_y + 12
         if self._notice is not None:
             hint, color = self._notice
         else:
             hint = tr("修改后写入全局配置：git config --global <键> <值>")
             color = theme.st("placeholder", dark)
-        hint_rect = QRectF(rect.left() + 18, rect.bottom() - 30,
-                           rect.width() - 36, 20)
-        p.setFont(sf)
+        hf = QFont(self.font())
+        hf.setPointSize(9)
+        p.setFont(hf)
         p.setPen(color)
-        hint = QFontMetrics(sf).elidedText(hint, Qt.ElideRight,
-                                           int(hint_rect.width()))
-        p.drawText(hint_rect, Qt.AlignLeft | Qt.AlignVCenter, hint)
+        hint_rect = QRectF(left + 2, footer_y, w - 4, 20)
+        p.drawText(hint_rect, Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(hf).elidedText(hint, Qt.ElideRight,
+                                               int(hint_rect.width())))
+        p.end()
 
+    # ---------- 编辑 ----------
     def _row_at(self, pos: QPointF) -> str:
         for key, _, row_rect, _ in self._rows():
             if row_rect.contains(pos):
@@ -2840,9 +2804,10 @@ class GitConfigPage(QWidget):
         dark = _is_dark(self)
         ed = QLineEdit(self)
         f = QFont(self.font())
-        f.setPointSize(10)
+        f.setPointSize(11)
         ed.setFont(f)
-        ed.setGeometry(value_rect.toRect().adjusted(-6, 4, 6, -4))
+        ed.setAlignment(Qt.AlignRight)
+        ed.setGeometry(self._editor_rect(value_rect, self._user_config.get(key, "")))
         ed.setText(self._user_config.get(key, ""))
         ed.setStyleSheet(
             "QLineEdit {"
@@ -2857,6 +2822,20 @@ class GitConfigPage(QWidget):
         ed.setFocus()
         self._editor, self._editor_key = ed, key
         self.update()
+
+    def _editor_rect(self, value_rect: QRectF, text: str) -> QRect:
+        """输入框宽度跟着内容走，右边缘与数值列对齐，避免出现一整个空框。"""
+        fm = QFontMetrics(self._value_font())
+        w = min(value_rect.width(),
+                max(220.0, fm.horizontalAdvance(text) + 56))
+        rect = QRectF(value_rect.right() - w, value_rect.top(),
+                      w, value_rect.height())
+        return rect.adjusted(-4, 8, 4, -8).toRect()
+
+    def _value_font(self) -> QFont:
+        f = QFont(self.font())
+        f.setPointSize(11)
+        return f
 
     def eventFilter(self, obj, event):
         if (obj is self._editor and event.type() == QEvent.KeyPress
@@ -2913,7 +2892,9 @@ class GitConfigPage(QWidget):
         if rect is None:
             self._close_editor()
         else:
-            self._editor.setGeometry(rect.toRect().adjusted(-6, 4, 6, -4))
+            text = self._editor.text() if self._editor is not None else ""
+            self._editor.setGeometry(self._editor_rect(rect, text))
+
 
 
 class HomePage(QWidget):

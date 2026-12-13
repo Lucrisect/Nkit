@@ -27,8 +27,11 @@ from ..core.config import Config
 from ..core.i18n import tr
 from ..core.sysmon import monitor_service
 from ..core.update import fetch_manifest, is_newer
+from .segment import SegmentControl
+from .scroll import SmoothScrollArea
 from .repo_page import GitConfigPage, HomePage, RepoPage, SourcesPage, scan_service
 from .repo_detail import RepoDetailPage
+from .env_page import EnvPage
 from .resource_grid import StatusPage, system_info
 from .tcp_page import TcpBlockPage
 from .toolbox_page import MsixIconPage, ToolboxPage
@@ -53,11 +56,8 @@ _SIDE_SEC_GAP = 10
 
 
 def is_dark(widget=None) -> bool:
-    """是否为深色主题：优先采用设置中的深浅色模式，跟随系统时回退到窗口调色板判断"""
-    ov = theme.dark_override()
-    if ov is not None:
-        return ov
-    return widget.palette().color(QPalette.ColorRole.Window).lightness() < 128
+    """是否为深色主题；判断逻辑集中在 theme.is_dark，避免各页各写一份。"""
+    return theme.is_dark(widget)
 
 
 _WIN32 = sys.platform == "win32"
@@ -397,6 +397,9 @@ class NavButton(QWidget):
 
     clicked_signal = Signal(str)
 
+    H = 40          # 导航区行高
+    H_COMPACT = 34  # 底部固定区行高：同款式，但压矮一点少占竖向空间
+
     def __init__(self, key: str, label: str, icon_path=None, parent=None):
         super().__init__(parent)
         self.key = key
@@ -404,8 +407,12 @@ class NavButton(QWidget):
         self.active = False
         self._hover = False
         self.icon_path = icon_path
-        self.setFixedHeight(40)
+        self.setFixedHeight(self.H)
         self.setCursor(Qt.PointingHandCursor)
+
+    def set_compact(self, on: bool = True):
+        """底部固定区用紧凑行高；图标与文字都是按 height() 居中的，压矮不用改绘制。"""
+        self.setFixedHeight(self.H_COMPACT if on else self.H)
 
     def set_active(self, active: bool):
         if self.active != active:
@@ -531,6 +538,15 @@ class NavButton(QWidget):
                 p.drawRoundedRect(QRectF(x0 + cw * 0.58, y0 + cw * 0.58,
                                          cw * 0.42, cw * 0.42), 1, 1),
             ),
+            'terminal': lambda: (
+                p.drawRoundedRect(QRectF(x0, y0 + cw * 0.06,
+                                         cw, cw * 0.88), 1.6, 1.6),
+                p.drawPolyline([QPointF(x0 + cw * 0.2, y0 + cw * 0.3),
+                                QPointF(x0 + cw * 0.4, y0 + cw * 0.5),
+                                QPointF(x0 + cw * 0.2, y0 + cw * 0.7)]),
+                p.drawLine(QPointF(x0 + cw * 0.52, y0 + cw * 0.72),
+                           QPointF(x0 + cw * 0.8, y0 + cw * 0.72)),
+            ),
             'plug': lambda: (
                 p.drawLine(QPointF(x0 + cw * 0.28, y0),
                            QPointF(x0 + cw * 0.28, y0 + cw * 0.22)),
@@ -573,7 +589,7 @@ class NavButton(QWidget):
 
 
 class Sidebar(QWidget):
-    """左侧导航栏：顶部红黄绿灯 + 导航项"""
+    """左侧导航栏：顶部红黄绿灯 + 可滚动导航区 + 底部固定的设置/关于。"""
 
     traffic_signal = Signal(int)
     navigate_signal = Signal(str)
@@ -583,13 +599,29 @@ class Sidebar(QWidget):
         self.setFixedWidth(210)
         self.setAttribute(Qt.WA_TranslucentBackground)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 14)
-        lay.setSpacing(2)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
         self.header = TrafficHeader()
         self.header.traffic_signal.connect(self.traffic_signal)
-        lay.addWidget(self.header)
+        root.addWidget(self.header)
+
+        # 导航区：窗口变矮或条目变多时可滚动；设置/关于不参与滚动
+        self._scroll = SmoothScrollArea(self)
+        self._scroll.setObjectName("SidebarScroll")
+        self._scroll.setAttribute(Qt.WA_TranslucentBackground)
+        self._vbar = self._scroll.attach_overlay(width=6)
+        root.addWidget(self._scroll, 1)
+
+        host = QWidget()
+        host.setAutoFillBackground(False)
+        self._nav_host = host
+        self._scroll.setWidget(host)
+
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 2)
+        lay.setSpacing(2)
 
         # 「导航」分栏的上下留白（Win11 需让分隔线）
         self._sec_top = QSpacerItem(1, _SIDE_TOP_MAC)
@@ -604,12 +636,11 @@ class Sidebar(QWidget):
         self._sec_bot = QSpacerItem(1, _SIDE_BOT_MAC)
         lay.addItem(self._sec_bot)
 
-        self.nav_items = []
-        for key, label, ip in [("home", "工作台", "home")]:
-            nb = NavButton(key, tr(label), ip)
-            nb.clicked_signal.connect(self.navigate_signal)
-            self.nav_items.append(nb)
-            lay.addWidget(nb)
+        self.nav_items: list[NavButton] = []
+        nb = NavButton("home", tr("工作台"), "home")
+        nb.clicked_signal.connect(self.navigate_signal)
+        self.nav_items.append(nb)
+        lay.addWidget(nb)
 
         # 「系统」分栏：资源状态等系统级信息
         self._sys_top = QSpacerItem(1, _SIDE_SEC_GAP)
@@ -621,10 +652,12 @@ class Sidebar(QWidget):
         self._sys_label = sys_section
         self._sys_bot = QSpacerItem(1, _SIDE_BOT_MAC)
         lay.addItem(self._sys_bot)
-        nb = NavButton("sysstatus", tr("状态"), "pulse")
-        nb.clicked_signal.connect(self.navigate_signal)
-        self.nav_items.append(nb)
-        lay.addWidget(nb)
+        for key, label, ip in [("sysstatus", "状态", "pulse"),
+                               ("env", "环境", "terminal")]:
+            nb = NavButton(key, tr(label), ip)
+            nb.clicked_signal.connect(self.navigate_signal)
+            self.nav_items.append(nb)
+            lay.addWidget(nb)
 
         # 「Git」分栏：仓库、推送归入独立分组
         self._git_top = QSpacerItem(1, _SIDE_SEC_GAP)
@@ -654,27 +687,37 @@ class Sidebar(QWidget):
         self._ext_label = ext_section
         self._ext_bot = QSpacerItem(1, _SIDE_BOT_MAC)
         lay.addItem(self._ext_bot)
-        nb = NavButton("toolbox", tr("工具箱"), "grid")
-        nb.clicked_signal.connect(self.navigate_signal)
-        self.nav_items.append(nb)
-        lay.addWidget(nb)
-        nb = NavButton("plugins", tr("插件"), "plug")
-        nb.clicked_signal.connect(self.navigate_signal)
-        self.nav_items.append(nb)
-        lay.addWidget(nb)
+        for key, label, ip in [("toolbox", "工具箱", "grid"),
+                               ("plugins", "插件", "plug")]:
+            nb = NavButton(key, tr(label), ip)
+            nb.clicked_signal.connect(self.navigate_signal)
+            self.nav_items.append(nb)
+            lay.addWidget(nb)
 
         lay.addStretch(1)
-        # 主栏下方依次沉底：设置、关于
+
+        root.addSpacing(6)
+
+        # 底部固定区：设置、关于；上方细线由 paintEvent 画在导航区与这里之间
+        self.bottom = QWidget(self)
+        self.bottom.setAttribute(Qt.WA_TranslucentBackground)
+        bl = QVBoxLayout(self.bottom)
+        bl.setContentsMargins(0, 5, 0, 7)
+        bl.setSpacing(0)
         self.settings_btn = NavButton("settings", tr("设置"), "gear")
+        self.settings_btn.set_compact()
         self.settings_btn.clicked_signal.connect(self.navigate_signal)
         self.nav_items.append(self.settings_btn)
-        lay.addWidget(self.settings_btn)
+        bl.addWidget(self.settings_btn)
         self.about_btn = NavButton("about", tr("关于"), "info")
+        self.about_btn.set_compact()
         self.about_btn.clicked_signal.connect(self.navigate_signal)
         self.nav_items.append(self.about_btn)
-        lay.addWidget(self.about_btn)
+        bl.addWidget(self.about_btn)
+        root.addWidget(self.bottom)
 
         self.nav_items[0].set_active(True)
+        self.apply_style()
 
     def retranslate(self):
         """热切换语言后刷新侧栏文案。"""
@@ -683,7 +726,8 @@ class Sidebar(QWidget):
         self._sys_label.setText(tr("系统"))
         self._ext_label.setText(tr("拓展"))
         labels = {"home": "工作台", "config": "配置", "sources": "仓库",
-                  "repos": "推送", "sysstatus": "状态", "toolbox": "工具箱",
+                  "repos": "推送", "sysstatus": "状态", "env": "环境",
+                  "toolbox": "工具箱",
                   "plugins": "插件", "settings": "设置", "about": "关于"}
         for nb in self.nav_items:
             nb.label = tr(labels[nb.key])
@@ -700,6 +744,22 @@ class Sidebar(QWidget):
         self._git_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self._sys_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
         self._ext_bot.changeSize(1, _SIDE_BOT_WIN if win else _SIDE_BOT_MAC)
+
+        dark = is_dark(self)
+        # 视口会用自己的底色铺一层，把它的 Base/Window 也刷成侧栏底色，
+        # 否则滚动区会显出一块与侧栏不一致的方形深灰
+        bg = theme.st("sidebar_bg", dark)
+        for w in (self._scroll, self._scroll.viewport(), self._nav_host):
+            pal = w.palette()
+            pal.setColor(QPalette.ColorRole.Base, bg)
+            pal.setColor(QPalette.ColorRole.Window, bg)
+            w.setPalette(pal)
+        self._scroll.setStyleSheet("""
+            #SidebarScroll, #SidebarScroll > QWidget,
+            #SidebarScroll > QWidget > QWidget {
+                background: transparent; border: none; }
+        """)
+        self._vbar.apply_style()
         self.layout().activate()
         self.update()
 
@@ -712,6 +772,12 @@ class Sidebar(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(theme.st("sidebar_bg", dark))
         p.drawRect(self.rect())
+
+        # 导航区与底部固定区之间的细线：说明上面可滚动、下面固定
+        y = self.bottom.y() - 3
+        if y > 0:
+            p.setPen(QPen(theme.st("panel_border", dark), 1))
+            p.drawLine(QPointF(14, y), QPointF(self.width() - 14, y))
         p.end()
 
 
@@ -773,181 +839,6 @@ class ContentArea(QWidget):
         p.setFont(f)
         p.setPen(theme.st("placeholder", dark))
         p.drawText(panel_r, Qt.AlignCenter, tr("内容占位区 — 可在此放入自定义功能模块"))
-        p.end()
-
-
-class SegmentControl(QWidget):
-    """分段胶囊：档位等分，焦点气泡随选中档位滑动（220ms OutCubic）。
-
-    取自 LANSyncBox 的投递模式切换控件：浅色下为白气泡 + 淡阴影，
-    深色下为浅灰气泡；未选档位悬停时叠一层淡色作为反馈。
-    """
-
-    valueChanged = Signal(str)
-
-    _MARGIN = 3
-    _H = 26
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(self._H)
-        self.setMouseTracking(True)
-        self.setCursor(Qt.PointingHandCursor)
-        self._keys, self._labels = [], []
-        self._value = ""
-        self._pos = 0.0
-        self._hover_side = -1
-        self._anim = None
-
-    def add_segment(self, key: str, label: str):
-        self._keys.append(key)
-        self._labels.append(label)
-        if len(self._keys) == 1:
-            self._value = key
-        self._fit_width()
-
-    def set_segments(self, items: list[tuple[str, str]]):
-        """热切换语言时整体替换档位文案，保留当前选中值。"""
-        self._keys = [k for k, _ in items]
-        self._labels = [l for _, l in items]
-        if self._value not in self._keys:
-            self._value = self._keys[0] if self._keys else ""
-        self._pos = float(self._keys.index(self._value)) if self._value in self._keys else 0.0
-        self._fit_width()
-        self.update()
-
-    def _fit_width(self):
-        # 等分档位：宽度取最宽文字，各档一致，气泡位置 = 档位序号
-        if not self._labels:
-            return
-        fm = QFontMetrics(self._seg_font())
-        seg = max(fm.horizontalAdvance(t) for t in self._labels) + 30
-        self.setFixedWidth(seg * len(self._labels))
-
-    def value(self) -> str:
-        return self._value
-
-    def set_value(self, value: str, animate: bool = True):
-        """切换档位；animate=False 时直接到位"""
-        if value not in self._keys:
-            return
-        self._value = value
-        target = float(self._keys.index(value))
-        if animate and abs(target - self._pos) > 1e-3:
-            self._stop_anim()
-            anim = QVariantAnimation(self)
-            anim.setDuration(220)
-            anim.setStartValue(self._pos)
-            anim.setEndValue(target)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
-            anim.valueChanged.connect(lambda v: self._set_pos(float(v)))
-            anim.finished.connect(self._on_anim_finished)
-            self._anim = anim
-            anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
-        else:
-            self._stop_anim()
-            self._pos = target
-            self.update()
-
-    def _set_pos(self, v: float):
-        self._pos = v
-        self.update()
-
-    def _stop_anim(self):
-        # DeleteWhenStopped 会让动画在停止时被 Qt 删除，先摘掉引用再 stop
-        anim = self._anim
-        self._anim = None
-        if anim is not None:
-            anim.stop()
-
-    def _on_anim_finished(self):
-        self._anim = None
-
-    def _seg_font(self) -> QFont:
-        f = QFont(self.font())
-        f.setPointSize(10)
-        f.setWeight(QFont.Weight.DemiBold)
-        return f
-
-    def _side_at(self, x: float) -> int:
-        n = len(self._keys)
-        if n == 0 or x < 0:
-            return -1
-        return min(int(x / (self.width() / float(n))), n - 1)
-
-    def enterEvent(self, e):
-        self._hover_side = self._side_at(e.position().x())
-        self.update()
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self._hover_side = -1
-        self.update()
-        super().leaveEvent(e)
-
-    def mouseMoveEvent(self, e):
-        self._hover_side = self._side_at(e.position().x())
-        self.update()
-        super().mouseMoveEvent(e)
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            side = self._side_at(e.position().x())
-            if side >= 0 and self._keys[side] != self._value:
-                self.valueChanged.emit(self._keys[side])
-        super().mousePressEvent(e)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        dark = is_dark(self)
-        w, h = self.width(), self.height()
-        n = len(self._keys)
-        if n == 0:
-            p.end()
-            return
-        r = h / 2.0
-        m = self._MARGIN
-        seg_w = w / float(n)
-
-        # 胶囊底板（中性玻璃）
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 255, 255, 26) if dark else QColor(15, 23, 42, 24))
-        p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
-
-        active_i = self._keys.index(self._value) if self._value in self._keys else 0
-        # 未选中档位的悬浮反馈
-        if 0 <= self._hover_side != active_i:
-            hover = QRectF(self._hover_side * seg_w + m, m,
-                           seg_w - 2 * m, h - 2 * m)
-            p.setBrush(QColor(255, 255, 255, 30) if dark else QColor(15, 23, 42, 32))
-            p.drawRoundedRect(hover, (h - 2 * m) / 2.0, (h - 2 * m) / 2.0)
-
-        # 焦点气泡：随 _pos 滑动，与档位中心严格对齐
-        bubble = QRectF(m + self._pos * seg_w, m, seg_w - 2 * m, h - 2 * m)
-        radius = (h - 2 * m) / 2.0
-        if not dark:
-            # 浅色下加深色淡阴影 + 描边，避免白气泡与灰底板糊在一起
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(15, 23, 42, 22))
-            p.drawRoundedRect(QRectF(bubble.x(), bubble.y() + 1,
-                                     bubble.width(), bubble.height()), radius, radius)
-            p.setPen(QPen(QColor(15, 23, 42, 18), 1))
-        else:
-            p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#eceef2") if dark else QColor("#ffffff"))
-        p.drawRoundedRect(bubble, radius, radius)
-
-        # 档位文字
-        p.setFont(self._seg_font())
-        for i, label in enumerate(self._labels):
-            if i == active_i:
-                color = QColor("#1f2328")
-            else:
-                color = QColor("#a0a0a0") if dark else QColor("#6b7280")
-            p.setPen(color)
-            p.drawText(QRectF(i * seg_w, 0, seg_w, h),
-                       Qt.AlignHCenter | Qt.AlignVCenter, label)
         p.end()
 
 
@@ -1801,6 +1692,7 @@ class AppWindow(QWidget):
         self.home_page = None
         self.about_page = None
         self.status_page = None
+        self.env_page = None
         self.tcp_page = None
         self.toolbox_page = None
         self.msix_page = None
@@ -1821,6 +1713,9 @@ class AppWindow(QWidget):
             elif item.key == "sysstatus":
                 p = StatusPage()
                 self.status_page = p
+            elif item.key == "env":
+                p = EnvPage()
+                self.env_page = p
             elif item.key == "config":
                 p = GitConfigPage()
                 self.config_page = p
@@ -2092,6 +1987,8 @@ class AppWindow(QWidget):
             self.plugins_page.apply_style()
         if self.plugin_detail is not None:
             self.plugin_detail.apply_style()
+        if self.env_page is not None:
+            self.env_page.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
         self.settings_page.select("style", key)
@@ -2154,6 +2051,8 @@ class AppWindow(QWidget):
             self.home_page.update()
         if self.status_page is not None:
             self.status_page.retranslate()
+        if self.env_page is not None:
+            self.env_page.retranslate()
         if self.tcp_page is not None:
             self.tcp_page.retranslate()
         if self.toolbox_page is not None:
@@ -2217,6 +2116,8 @@ class AppWindow(QWidget):
             self.plugins_page.apply_style()
         if self.plugin_detail is not None:
             self.plugin_detail.apply_style()
+        if self.env_page is not None:
+            self.env_page.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
         self.settings_page.select("theme", key)

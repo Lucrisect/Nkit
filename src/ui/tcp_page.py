@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QWidget
 
 from ..core import oui, store, tcp_block, theme
 from ..core.i18n import tr
+from .buttons import CapsuleButton as _PillButton
 from .repo_detail import MiniButton
 
 NOTIFY_ON, NOTIFY_OFF = "on", "off"
@@ -47,93 +48,6 @@ def _mono_font(size: int = 9) -> QFont:
     f.setStyleHint(QFont.Monospace)
     f.setPointSize(size)
     return f
-
-
-class _PillButton(QWidget):
-    """自绘按钮：主按钮填强调色，次按钮描边，禁用态整体减淡。"""
-
-    clicked = Signal()
-
-    def __init__(self, text: str, primary: bool = False, small: bool = False, parent=None):
-        super().__init__(parent)
-        self.text = text
-        self.primary = primary
-        self._small = small
-        self.enabled = True
-        self._hover = False
-        f = QFont(self.font())
-        f.setPointSize(9 if small else 10)
-        self.setFont(f)
-        self.setFixedSize(QFontMetrics(f).horizontalAdvance(text) + (22 if small else 34),
-                          26 if small else 32)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.ClickFocus)
-
-    def set_text(self, text: str):
-        """换文案并按新文案重算宽度（按钮是定宽自绘）。"""
-        if text == self.text:
-            return
-        self.text = text
-        self.setFixedSize(QFontMetrics(self.font()).horizontalAdvance(text)
-                          + (22 if self._small else 34),
-                          26 if self._small else 32)
-        self.update()
-
-    def set_enabled(self, on: bool):
-        on = bool(on)
-        if on != self.enabled:
-            self.enabled = on
-            self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
-            self.update()
-
-    def enterEvent(self, e):
-        self._hover = True
-        self.update()
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self._hover = False
-        self.update()
-        super().leaveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if self.enabled and self.rect().contains(e.position().toPoint()):
-            self.clicked.emit()
-        super().mouseReleaseEvent(e)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        dark = _is_dark(self)
-        r = 7.0
-        box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        accent = theme.st("accent", dark)
-
-        if self.primary:
-            bg = QColor(accent)
-            if not self.enabled:
-                bg.setAlpha(64)
-            elif self._hover:
-                bg = bg.lighter(112)
-            p.setPen(Qt.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(box, r, r)
-            col = QColor(255, 255, 255)
-            if not self.enabled:
-                col.setAlpha(140)
-        else:
-            if self.enabled and self._hover:
-                p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 130), 1.1))
-            else:
-                p.setPen(QPen(theme.st("panel_border", dark), 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(box, r, r)
-            col = theme.st("title_text", dark) if self.enabled else theme.st("placeholder", dark)
-
-        p.setFont(self.font())
-        p.setPen(col)
-        p.drawText(box, Qt.AlignCenter, self.text)
-        p.end()
 
 
 class _SegToggle(QWidget):
@@ -909,7 +823,6 @@ class TcpBlockPage(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         dark = _is_dark(self)
         pr = self._panel_rect()
-        rad = theme.st("panel_radius", dark)
 
         p.setPen(Qt.NoPen)
         p.setBrush(theme.st("content_bg", dark))
@@ -933,10 +846,9 @@ class TcpBlockPage(QWidget):
         p.setPen(theme.st("sub_text", dark))
         p.drawText(self._notify_label_r, Qt.AlignVCenter | Qt.AlignRight, tr("设备变更通知"))
 
-        # 单层面板：整页只有这一层底色，栏内不再套边框容器
+        # 栏内不套边框容器：标题区与工作区之间只留一条细线
         p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(pr, rad, rad)
+        p.drawLine(QPointF(pr.left(), pr.top()), QPointF(pr.right(), pr.top()))
 
         lf = QFont(self.font())
         lf.setPointSize(10)

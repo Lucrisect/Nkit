@@ -1,4 +1,4 @@
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
 
 
 def _mk(q):
@@ -102,6 +102,20 @@ def dark_override():
     if CURRENT_THEME == "light":
         return False
     return None
+
+
+def is_dark(widget=None) -> bool:
+    """是否为深色：优先取设置里的深浅色模式，跟随系统时回退到窗口调色板。
+
+    各处自绘控件共用这一处判断，避免每个页面各写一份近似实现。
+    """
+    ov = dark_override()
+    if ov is not None:
+        return ov
+    if widget is None:
+        from PySide6.QtWidgets import QApplication
+        widget = QApplication.activeWindow() or QApplication.instance()
+    return widget.palette().color(QPalette.ColorRole.Window).lightness() < 128
 
 
 def is_win() -> bool:

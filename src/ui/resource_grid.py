@@ -17,10 +17,47 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from ..core import store, theme
+from ..core.hwinfo import hardware_info, on_ready
 from ..core.i18n import tr
 from ..core.sysmon import HIST_LEN, MonitorService, monitor_service
 
 COLS = 3
+
+
+def _gb_text(value: float) -> str:
+    """容量文案：贴近整数就不带小数（11.83 → 12 GB，8.0 → 8 GB）。
+
+    显卡/内存的实际可用容量总比标称少一点，写成 11.8 GB 反而让人以为
+    买错了；差在 4% 以内就按标称显示。
+    """
+    if value <= 0:
+        return ""
+    nearest = round(value)
+    if abs(value - nearest) <= max(0.15, value * 0.04):
+        return f"{int(nearest)} GB"
+    return f"{value:.1f} GB"
+
+
+def _size_speed(size: float, speed: int) -> str:
+    """「容量 · 频率」；缺哪项就少哪段，都缺返回空串。"""
+    parts = [p for p in (_gb_text(size), f"{speed} MHz" if speed else "") if p]
+    return " · ".join(parts)
+
+
+def _gb_pair(used: float, total: float) -> str:
+    """读数旁的小字「已用/总量」：7.8/16 GB。
+
+    单位只写一次，分母跟 _gb_text 同一条规则——16 GB 装机不算成 15.9。
+    任一侧取不到就返回空串，界面上少一段小字，不留占位符。
+    """
+    if used <= 0 or total <= 0:
+        return ""
+    whole = round(total)
+    if abs(total - whole) <= max(0.15, total * 0.04):
+        cap = f"{int(whole)}"
+    else:
+        cap = f"{total:.1f}"
+    return f"{used:.1f}/{cap} GB"
 PIN_KEY = "pinned_metrics"
 METRIC_KEYS = ("cpu", "mem", "disk", "gpu", "vram", "net")
 _ORANGE = QColor("#d99036")
@@ -114,11 +151,37 @@ def toggle_pinned(key: str) -> list[str]:
     return pins
 
 
+# 格内竖向分区：名称 → 读数 → 趋势。顶部只留够读数的高度，
+# 底部只留 22px 呼吸，剩下的全部给折线（原来底部空 60~64px，格子下半截是死的）
+_PLOT_PAD = 22
+_HEAD_SINGLE = 70     # 名称 9pt + 规格 8pt + 读数 14pt
+_HEAD_DUAL = 70       # 名称 9pt + 两行读数（与单值格取齐，折线顶边在同一条线上）
+
+
+def _readout_rect(r: QRectF) -> QRectF:
+    """单值格的读数区：紧贴名称下方、靠左起排。
+
+    不右对齐到格子右缘——那样读数右缘距隔壁格的名称只有 32px，
+    扫描时会被读成隔壁格的数值。
+    """
+    return QRectF(r.left() + 16, r.top() + 40, r.width() - 32, 26)
+
+
+def _spec_rect(r: QRectF) -> QRectF:
+    """规格行：名称与读数之间，一行小字（型号、容量 + 频率）。"""
+    return QRectF(r.left() + 16, r.top() + 25, r.width() - 32, 14)
+
+
+def _legend_row_y(r: QRectF, i: int) -> float:
+    """双值格第 i 行读数的顶边：两行共用固定行距，数值才会竖着对齐。"""
+    return r.top() + 25 + i * 17
+
+
 def _plot_rect(r: QRectF, dual: bool) -> QRectF:
-    """折线区域：双值格顶部要给两行图例留位。"""
-    if dual:
-        return QRectF(r.left() + 16, r.top() + 50, r.width() - 32, r.height() - 64)
-    return QRectF(r.left() + 16, r.top() + 46, r.width() - 32, r.height() - 60)
+    """折线区域：顶部给「名称 + 读数」留位，双值格要多一行。"""
+    head = _HEAD_DUAL if dual else _HEAD_SINGLE
+    return QRectF(r.left() + 16, r.top() + head,
+                  r.width() - 32, max(0.0, r.height() - head - _PLOT_PAD))
 
 
 def _cards(keys: list[str], dark: bool, rects: dict[str, QRectF],
@@ -129,13 +192,45 @@ def _cards(keys: list[str], dark: bool, rects: dict[str, QRectF],
     accent = theme.st("accent", dark)
     gpu_ok = s is not None and s.gpu is not None
     vram_ok = s is not None and s.vram is not None
+    hw = hardware_info()               # 后台读一次；还没好就这轮先不显示规格
+    cpu_spec = hw.cpu_model if hw else ""
+    gpu_spec = hw.gpu_model if hw else ""
+
+    # 内存/显存读数统一成「百分比 + 已用/总量小字」
+    mem_used = (s.mem_used if s else 0.0) / 1024 ** 3
+    mem_total = (s.mem_total if s else 0.0) / 1024 ** 3
+    mem_pair = _gb_pair(mem_used, mem_total)
+    vram_total = hw.vram_total if hw else 0.0
+    vram_used = (s.vram / 1024 ** 3) if vram_ok else 0.0
+    vram_pair = _gb_pair(vram_used, vram_total) if vram_ok else ""
+    vram_pct = None
+    if vram_ok and vram_total > 0:
+        # 分母可能是标称容量，占用偶尔略微超一点，钳在 100 内
+        vram_pct = min(100.0, vram_used / vram_total * 100.0)
+    if vram_pct is not None:
+        # 有总量就按 0–100 画，和 CPU/显卡的纵轴同一套刻度
+        vram_series = [(accent, [v / vram_total * 100.0 for v in h["vram"]])]
+        vram_value = f"{vram_pct:.0f}%"
+        vram_fmt = lambda v: f"{v:.0f}%"                       # noqa: E731
+    else:
+        vram_series = [(accent, h["vram"])]
+        vram_value = f"{vram_used:.1f} GB" if vram_ok else ("—" if s is None else tr("不可用"))
+        vram_fmt = lambda v: f"{v:.1f} GB"                     # noqa: E731
+
+    # 容量已经写在读数旁的小字里了，规格行只留频率，别把 16 GB 说两遍
+    mem_spec = (f"{hw.ram_speed} MHz" if hw else "") if mem_pair else (
+        _size_speed(hw.ram_total, hw.ram_speed) if hw else "")
+    vram_spec = (f"{hw.vram_speed} MHz" if hw else "") if vram_pair else (
+        _size_speed(hw.vram_total, hw.vram_speed) if hw else "")
+
     defs = {
-        "cpu": {"title": tr("CPU"), "dual": False,
+        "cpu": {"title": tr("CPU"), "dual": False, "spec": cpu_spec,
                 "rows": [(accent, "", "—" if s is None else f"{s.cpu:.0f}%")],
                 "series": [(accent, h["cpu"])], "vmax": 100.0,
                 "fmt": lambda v: f"{v:.0f}%", "placeholder": False},
-        "mem": {"title": tr("内存"), "dual": False,
+        "mem": {"title": tr("内存"), "dual": False, "spec": mem_spec,
                 "rows": [(accent, "", "—" if s is None else f"{s.mem:.0f}%")],
+                "sub": mem_pair,
                 "series": [(accent, h["mem"])], "vmax": 100.0,
                 "fmt": lambda v: f"{v:.0f}%", "placeholder": False},
         "disk": {"title": tr("磁盘"), "dual": True,
@@ -144,16 +239,16 @@ def _cards(keys: list[str], dark: bool, rects: dict[str, QRectF],
                            "—" if s is None else f"{s.disk_write:.1f} MB/s")],
                  "series": [(accent, h["disk_r"]), (_ORANGE, h["disk_w"])], "vmax": None,
                  "fmt": lambda v: f"{v:.1f} MB/s", "placeholder": False},
-        "gpu": {"title": tr("显卡"), "dual": False,
+        "gpu": {"title": tr("显卡"), "dual": False, "spec": gpu_spec,
                 "rows": [(accent, "", f"{s.gpu:.0f}%" if gpu_ok
                           else ("—" if s is None else tr("不可用")))],
                 "series": [(accent, h["gpu"])], "vmax": 100.0,
                 "fmt": lambda v: f"{v:.0f}%", "placeholder": not gpu_ok},
-        "vram": {"title": tr("显存"), "dual": False,
-                 "rows": [(accent, "", f"{s.vram / 1024 ** 3:.1f} GB" if vram_ok
-                           else ("—" if s is None else tr("不可用")))],
-                 "series": [(accent, h["vram"])], "vmax": None,
-                 "fmt": lambda v: f"{v:.1f} GB", "placeholder": not vram_ok},
+        "vram": {"title": tr("显存"), "dual": False, "spec": vram_spec,
+                 "rows": [(accent, "", vram_value)],
+                 "sub": vram_pair,
+                 "series": vram_series, "vmax": 100.0 if vram_pct is not None else None,
+                 "fmt": vram_fmt, "placeholder": not vram_ok},
         "net": {"title": tr("网络"), "dual": True,
                 "rows": [(accent, tr("下行"),
                           "—" if s is None else f"{s.net_down:.2f} MB/s"),
@@ -180,8 +275,13 @@ class ResourceGrid(QWidget):
         self.setMouseTracking(True)
         self._service = monitor_service()
         self._service.sampled.connect(self._on_sample)
+        on_ready(self._on_spec_ready)
 
     def _on_sample(self, _sample):
+        self.update()
+
+    def _on_spec_ready(self, _info):
+        """硬件规格在后台读好了：重绘一次，规格行就出现了。"""
         self.update()
 
     def set_keys(self, keys):
@@ -206,7 +306,7 @@ class ResourceGrid(QWidget):
         tf.setPointSize(9)
         tf.setBold(True)
         tw = QFontMetrics(tf).horizontalAdvance(card["title"])
-        return QRectF(r.left() + 16 + tw + 6, r.top() + 11, 16, 16)
+        return QRectF(r.left() + 16 + tw + 6, r.top() + 8, 16, 16)
 
     def _cards(self) -> list[dict]:
         cw = self.width() / COLS
@@ -297,7 +397,8 @@ class ResourceGrid(QWidget):
                 self._paint_dual(p, dark, r, card["title"], card["rows"], card["series"])
             else:
                 self._paint_stat(p, dark, r, card["title"], card["rows"][0][2],
-                                 card["series"], card["vmax"], card["placeholder"])
+                                 card["series"], card["vmax"], card["placeholder"],
+                                 card.get("spec", ""), card.get("sub", ""))
             self._paint_pin(p, dark, card)
         if self._hover is not None:
             self._paint_hover(p, dark, cards)
@@ -383,57 +484,105 @@ class ResourceGrid(QWidget):
                        Qt.AlignLeft | Qt.AlignVCenter, text)
 
     def _paint_stat(self, p: QPainter, dark: bool, r: QRectF, title: str, value: str,
-                    series, vmax: float | None, placeholder: bool = False):
-        """单值格：左上标题（后跟大头针），右上当前值，下半折线。"""
+                    series, vmax: float | None, placeholder: bool = False,
+                    spec: str = "", sub: str = ""):
+        """单值格：名称（后跟大头针）→ 规格 → 读数 → 折线。
+
+        读数靠左贴着自己的名称，而不是右对齐到格子右缘——右对齐时
+        它会紧挨隔壁格的名称（只隔 32px），一眼看过去像是隔壁的读数。
+        规格行是型号 / 容量 + 频率，取不到就不画，读数位置不动（各格对齐）。
+        内存/显存在主值后跟一句小字「已用/总量」，共用同一条基线。
+        """
         tf = QFont(self.font())
         tf.setPointSize(9)
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(r.left() + 16, r.top() + 12, r.width() - 32, 18),
+        p.drawText(QRectF(r.left() + 16, r.top() + 8, r.width() - 32, 16),
                    Qt.AlignLeft | Qt.AlignVCenter, title)
+        if spec:
+            sf = QFont(self.font())
+            sf.setPointSize(8)
+            p.setFont(sf)
+            p.setPen(theme.st("placeholder", dark))
+            p.drawText(_spec_rect(r), Qt.AlignLeft | Qt.AlignVCenter,
+                       QFontMetrics(sf).elidedText(spec, Qt.ElideRight,
+                                                   int(r.width() - 32)))
+        self._paint_readout(p, dark, r, value, sub, placeholder)
+        self._paint_lines(p, _plot_rect(r, False), series, vmax, fill=True)
+
+    def _paint_readout(self, p: QPainter, dark: bool, r: QRectF, value: str,
+                       sub: str = "", placeholder: bool = False):
+        """主读数 14pt；sub 是 8pt 的副文本，按基线对齐挂在主值后面。
+
+        基线对齐而不是「底对齐」：8pt 的降部比 14pt 短，底对齐会浮高一两像素。
+        """
+        box = _readout_rect(r)
         vf = QFont(self.font())
-        vf.setPointSize(13)
+        vf.setPointSize(14)
         vf.setBold(True)
         p.setFont(vf)
         p.setPen(theme.st("placeholder", dark) if placeholder
                  else theme.st("title_text", dark))
-        p.drawText(QRectF(r.left() + 16, r.top() + 12, r.width() - 32, 20),
-                   Qt.AlignRight | Qt.AlignVCenter, value)
-        self._paint_lines(p, _plot_rect(r, False), series, vmax, fill=True)
+        p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, value)
+        if not sub or placeholder:
+            return
+
+        sf = QFont(self.font())
+        sf.setPointSize(8)
+        fmv, fms = QFontMetrics(vf), QFontMetrics(sf)
+        x = box.left() + fmv.horizontalAdvance(value) + 7
+        room = box.right() - x
+        if room < 26:                       # 副文本读不全就不画，别留半个数字
+            return
+        baseline = box.center().y() + (fmv.ascent() - fmv.descent()) / 2.0
+        p.setFont(sf)
+        # 用 sub_text 而不是 placeholder：这是真实读数，8pt 下的对比度得撑住
+        p.setPen(theme.st("sub_text", dark))
+        p.drawText(QRectF(x, baseline - fms.ascent(), room, fms.height()),
+                   Qt.AlignLeft | Qt.AlignTop,
+                   fms.elidedText(sub, Qt.ElideRight, int(room)))
 
     def _paint_dual(self, p: QPainter, dark: bool, r: QRectF, title: str,
                     rows: list[tuple[QColor, str, str]], series):
-        """双值格：左上标题，右上两行图例（色点 + 名称 + 当前值）。"""
+        """双值格：名称在上，其下两行读数，色点／名称／数值三列左对齐。
+
+        原来是右上角右对齐的两行，两组数值按各自宽度贴边，左缘参差；
+        改成固定列宽左对齐后，两行数字竖向成列，和单值格的「名称→读数→趋势」
+        是同一个竖读顺序。
+        """
         tf = QFont(self.font())
         tf.setPointSize(9)
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(r.left() + 16, r.top() + 11, 60, 16),
+        p.drawText(QRectF(r.left() + 16, r.top() + 8, r.width() - 32, 16),
                    Qt.AlignLeft | Qt.AlignVCenter, title)
+
         vf = QFont(self.font())
         vf.setPointSizeF(9.5)
         vf.setBold(True)
         lf = QFont(self.font())
         lf.setPointSize(8)
         fv, fl = QFontMetrics(vf), QFontMetrics(lf)
-        right = r.right() - 16
+        # 名称列宽度按最宽的标签一次算好，两行共用，数值才会成一条竖线
+        label_w = max((fl.horizontalAdvance(lbl) for _, lbl, _ in rows), default=0)
+        dot_x = r.left() + 19
+        label_x = r.left() + 26
+        value_x = label_x + label_w + 10
         for i, (color, label, value) in enumerate(rows):
-            ry = r.top() + 11 + i * 16
-            vw = fv.horizontalAdvance(value)
-            p.setFont(vf)
-            p.setPen(theme.st("title_text", dark))
-            p.drawText(QRectF(right - vw, ry, vw + 1, 16),
-                       Qt.AlignRight | Qt.AlignVCenter, value)
-            lw = fl.horizontalAdvance(label)
-            lx = right - vw - 9 - lw
-            p.setFont(lf)
-            p.setPen(theme.st("sub_text", dark))
-            p.drawText(QRectF(lx, ry, lw + 1, 16), Qt.AlignRight | Qt.AlignVCenter, label)
+            ry = _legend_row_y(r, i)
             p.setPen(Qt.NoPen)
             p.setBrush(color)
-            p.drawEllipse(QPointF(lx - 6, ry + 8), 2.0, 2.0)
+            p.drawEllipse(QPointF(dot_x, ry + 8), 2.2, 2.2)
+            p.setFont(lf)
+            p.setPen(theme.st("sub_text", dark))
+            p.drawText(QRectF(label_x, ry, label_w + 1, 16),
+                       Qt.AlignLeft | Qt.AlignVCenter, label)
+            p.setFont(vf)
+            p.setPen(theme.st("title_text", dark))
+            p.drawText(QRectF(value_x, ry, r.right() - 16 - value_x, 16),
+                       Qt.AlignLeft | Qt.AlignVCenter, value)
         self._paint_lines(p, _plot_rect(r, True), series, None)
 
     @staticmethod
@@ -503,6 +652,7 @@ class StatusPage(QWidget):
         left, top, w = 30, 28, self.width() - 60
         grid_top = top + 114
         avail = max(120, self.height() - grid_top - 34)
+        # 高度都给折线用，所以上限比之前放宽：200 时高窗口底部会空出一截
         ch = max(96.0, min(260.0, avail / 2))
         self._grid.set_row_height(ch)
         self._grid.setGeometry(left, grid_top, int(w), int(2 * ch))

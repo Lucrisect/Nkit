@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
+    QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout,
     QWidget,
 )
 
@@ -28,9 +28,10 @@ from ..core import gitrepo, store, theme
 from ..core.gitrepo import RepoInfo
 from ..core.i18n import tr
 from .repo_page import (
-    OverlayScrollBar, PillButton, _BAR_H, _PANEL_TOP, _SUB_PT, _TITLE_PT,
+    PillButton, _BAR_H, _PANEL_TOP, _SUB_PT, _TITLE_PT,
     _brief_error, _elide, _is_dark, scan_service,
 )
+from .scroll import SmoothScrollArea
 
 _GREEN = QColor("#2fb95a")
 _RED = QColor("#e5534b")
@@ -574,13 +575,8 @@ class RepoDetailPage(QWidget):
         self.refresh_btn.setToolTip(tr("重新读取本地状态（不发网络请求）"))
         self.refresh_btn.clicked.connect(self._reload)
 
-        self.scroll = QScrollArea(self)
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.viewport().setAutoFillBackground(False)
-        self._vbar = OverlayScrollBar(self.scroll)
+        self.scroll = SmoothScrollArea(self)
+        self._vbar = self.scroll.attach_overlay()
         self.scroll.installEventFilter(self)
 
         self.content = QWidget()
@@ -926,18 +922,9 @@ class RepoDetailPage(QWidget):
     def apply_style(self):
         dark = _is_dark(self)
         sub = theme.st("sub_text", dark)
-        handle = f"rgba({sub.red()}, {sub.green()}, {sub.blue()}, 100)"
-        handle_hot = f"rgba({sub.red()}, {sub.green()}, {sub.blue()}, 170)"
-        self.scroll.setStyleSheet(f"""
-            QScrollArea {{ background: transparent; border: none; }}
-            QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px 0; }}
-            QScrollBar::handle:vertical {{ background: {handle}; border-radius: 4px;
-                                          min-height: 32px; }}
-            QScrollBar::handle:vertical:hover {{ background: {handle_hot}; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent; }}
-        """)
+        self.scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }")
+        self._vbar.apply_style()
 
         title = theme.st("title_text", dark)
         border = QColor(sub)

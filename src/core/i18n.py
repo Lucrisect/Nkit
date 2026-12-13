@@ -23,6 +23,8 @@ _EN: dict[str, str] = {
     "首页": "Home",
     "仓库": "Repos",
     "推送": "Push",
+    "仓库列表": "Repository list",
+    "来源列表": "Source list",
     "拉取": "Pull",
     "设置": "Settings",
     "关于": "About",
@@ -94,6 +96,32 @@ _EN: dict[str, str] = {
     "已保存": "Saved",
     "保存失败，请检查 git 是否可用":
         "Save failed. Check that git is available.",
+    "环境": "Environment",
+    "包管理器与开发工具的全局配置，选择后立即生效":
+        "Global settings for package managers and developer tools; applied on click",
+    "pip 镜像源": "pip index mirror",
+    "用户身份": "Identity",
+    "当前 index-url": "Current index-url",
+    "写入位置": "Config file",
+    "（官方默认）": " (official default)",
+    "选择后立即写入配置文件，新开的 pip 命令即刻生效":
+        "Written to the config file on click; new pip commands use it right away",
+    "当前是自定义源，未被内置选项覆盖":
+        "Custom index — not covered by the built-in options",
+    "默认": "PyPI",
+    "清华": "TUNA",
+    "阿里": "Aliyun",
+    "中科大": "USTC",
+    "腾讯": "Tencent",
+    "华为": "Huawei",
+    "环境变量 PIP_INDEX_URL 正在覆盖配置，切换不会生效":
+        "PIP_INDEX_URL overrides this config file, so switching has no effect",
+    "当前为自定义源：{url}": "Custom index: {url}",
+    "写入失败，请检查配置文件是否可写":
+        "Write failed. Check that the config file is writable.",
+    "已切换到{label}源，新开的 pip 命令即刻生效":
+        "Switched to {label}; new pip commands use it right away",
+    "已恢复官方默认源": "Restored the official default index",
 
     # ---- 仓库页 ----
     "添加仓库": "Add repository",
@@ -419,6 +447,7 @@ _EN: dict[str, str] = {
     "工具箱": "Toolbox",
     "拓展功能集合，选一个工具开始": "A set of extra tools — pick one to start",
     "可用工具": "Available tools",
+    "插件列表": "Plugin list",
     "MSIX 图标生成": "MSIX icon generator",
     "拖入一张 PNG，一次生成 40 张 MSIX 打包图标":
         "Drop a PNG to generate 40 MSIX packaging icons at once",

@@ -22,6 +22,9 @@ from .tcp_page import _PillButton, _UnderlineInput
 
 _PAD = 30
 _HEADER_H = 72
+_SECTION_TOP = 102     # 分组标题基线（与「配置」「环境」页一致）
+_SECTION_H = 24        # 标题行高
+_SECTION_GAP = 12      # 细线到首行的间距
 
 
 def _is_dark(widget: QWidget) -> bool:
@@ -86,7 +89,7 @@ class _FeatureRow(QWidget):
             p.drawRoundedRect(QRectF(0, 0, w, h), 8, 8)
 
         # 图标底：强调色的淡色方块，内部按工具类型画图形
-        box = QRectF(14, (h - 34) / 2, 34, 34)
+        box = QRectF(2, (h - 34) / 2, 34, 34)
         bg = QColor(accent)
         bg.setAlpha(28 if dark else 20)
         p.setPen(Qt.NoPen)
@@ -118,14 +121,15 @@ class _FeatureRow(QWidget):
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(64, 14, w - 116, 22), Qt.AlignVCenter | Qt.AlignLeft,
+        p.drawText(QRectF(50, 14, w - 96, 22), Qt.AlignVCenter | Qt.AlignLeft,
                    self.title)
         df = QFont(self.font())
         df.setPointSize(9)
         p.setFont(df)
         p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(64, 38, w - 116, 20), Qt.AlignVCenter | Qt.AlignLeft,
-                   self.desc)
+        p.drawText(QRectF(50, 38, w - 96, 20), Qt.AlignVCenter | Qt.AlignLeft,
+                   p.fontMetrics().elidedText(self.desc, Qt.ElideRight,
+                                              int(w - 96)))
 
         # 右侧箭头
         cx, cy = w - 26, h / 2
@@ -158,9 +162,9 @@ class ToolboxPage(QWidget):
         self._rows[1].activated.connect(lambda: self.feature_requested.emit("tcp"))
 
     def resizeEvent(self, e):
-        pr = _panel_rect(self)
-        x, y = int(pr.left()) + 10, int(pr.top()) + 26
-        w = int(pr.width()) - 20
+        x = _PAD + 2
+        y = _SECTION_TOP + _SECTION_H + _SECTION_GAP
+        w = max(0, self.width() - 2 * _PAD - 4)
         for row in self._rows:
             row.setGeometry(x, y, w, _FeatureRow.H)
             y += _FeatureRow.H + self.ROW_GAP
@@ -181,8 +185,7 @@ class ToolboxPage(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         dark = _is_dark(self)
-        pr = _panel_rect(self)
-        rad = theme.st("panel_radius", dark)
+        w = max(0, self.width() - 2 * _PAD)
 
         p.setPen(Qt.NoPen)
         p.setBrush(theme.st("content_bg", dark))
@@ -193,23 +196,26 @@ class ToolboxPage(QWidget):
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(_PAD, 28, self.width() - _PAD * 2, 30),
-                   Qt.AlignVCenter | Qt.AlignLeft, self.title)
+        p.drawText(QRectF(_PAD, 28, w, 30), Qt.AlignVCenter | Qt.AlignLeft,
+                   self.title)
         sf = QFont(self.font())
         sf.setPointSize(10)
         p.setFont(sf)
         p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(_PAD, 62, self.width() - _PAD * 2, 22),
-                   Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
+        p.drawText(QRectF(_PAD, 62, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
+                   self.subtitle)
 
+        # 分组标题 + 细分隔线，与「配置」「环境」页同一套版式
+        gf = QFont(self.font())
+        gf.setPointSize(11)
+        gf.setBold(True)
+        p.setFont(gf)
+        p.setPen(theme.st("title_text", dark))
+        p.drawText(QRectF(_PAD + 2, _SECTION_TOP, w - 2, _SECTION_H),
+                   Qt.AlignLeft | Qt.AlignVCenter, tr("可用工具"))
+        line_y = _SECTION_TOP + _SECTION_H
         p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(pr, rad, rad)
-
-        p.setFont(sf)
-        p.setPen(theme.st("section_text", dark))
-        p.drawText(QRectF(pr.left() + 22, pr.top() + 6, pr.width() - 44, 20),
-                   Qt.AlignVCenter | Qt.AlignLeft, tr("可用工具"))
+        p.drawLine(QPointF(_PAD, line_y), QPointF(_PAD + w, line_y))
         p.end()
 
 
@@ -418,8 +424,8 @@ class MsixIconPage(QWidget):
     def resizeEvent(self, e):
         pr = _panel_rect(self)
         self._back.move(_PAD, 30)
-        self._host.setGeometry(int(pr.left()) + 1, int(pr.top()) + 12,
-                               int(pr.width()) - 2, int(pr.height()) - 13)
+        self._host.setGeometry(int(pr.left()), int(pr.top()) + 10,
+                               int(pr.width()), int(pr.height()) - 11)
         super().resizeEvent(e)
 
     def retranslate(self):
@@ -439,7 +445,6 @@ class MsixIconPage(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         dark = _is_dark(self)
         pr = _panel_rect(self)
-        rad = theme.st("panel_radius", dark)
 
         p.setPen(Qt.NoPen)
         p.setBrush(theme.st("content_bg", dark))
@@ -460,9 +465,10 @@ class MsixIconPage(QWidget):
         p.drawText(QRectF(_PAD, 62, self.width() - _PAD * 2, 22),
                    Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
 
+        # 标题区与内容之间只留一条细线，不再套描边卡片
+        line_y = pr.top()
         p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(pr, rad, rad)
+        p.drawLine(QPointF(pr.left(), line_y), QPointF(pr.right(), line_y))
         p.end()
 
     # ---------------- 交互 ----------------

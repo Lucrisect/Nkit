@@ -13,18 +13,21 @@ from PySide6.QtGui import (
 )
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QVBoxLayout, QWidget,
 )
 
 from ..core import plugins, theme
 from ..core.i18n import tr
+from .scroll import SmoothScrollArea
 from ..core.plugins import PluginInfo
 from .repo_detail import MiniButton
-from .tcp_page import _PillButton
+from .buttons import CapsuleButton as _PillButton
 
 _PAD = 30
 _ROW_H = 76
-_BAR_H = 46
+_SECTION_TOP = 102     # 分组标题基线，与「配置」「环境」「工具箱」页一致
+_SECTION_H = 24
+_SECTION_GAP = 8       # 细线到首行的间距
 
 
 def _is_dark(widget: QWidget) -> bool:
@@ -83,7 +86,7 @@ class _PluginRow(QWidget):
         dark = _is_dark(self)
         info: PluginInfo = self.entry["info"]
         w, h = self.width(), self.height()
-        text_w = w - 48 - 74
+        text_w = w - 50 - 74
 
         if self._hover:
             p.setPen(Qt.NoPen)
@@ -95,27 +98,27 @@ class _PluginRow(QWidget):
         f.setPointSize(9)
         p.setFont(f)
         p.setPen(theme.st("placeholder", dark))
-        p.drawText(QRectF(14, h / 2 - 10, 26, 20), Qt.AlignCenter, str(self.index))
+        p.drawText(QRectF(4, h / 2 - 10, 32, 20), Qt.AlignCenter, str(self.index))
 
         f.setPointSize(11)
         f.setBold(True)
         p.setFont(f)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(48, 10, text_w, 20), Qt.AlignVCenter | Qt.AlignLeft,
+        p.drawText(QRectF(50, 10, text_w, 20), Qt.AlignVCenter | Qt.AlignLeft,
                    p.fontMetrics().elidedText(info.name, Qt.ElideRight, int(text_w)))
 
         f.setPointSize(8)
         f.setBold(False)
         p.setFont(f)
         p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(48, 31, text_w, 15), Qt.AlignVCenter | Qt.AlignLeft,
+        p.drawText(QRectF(50, 31, text_w, 15), Qt.AlignVCenter | Qt.AlignLeft,
                    p.fontMetrics().elidedText(info.intro(), Qt.ElideRight,
                                               int(text_w)))
 
         # 版本胶囊与推送列表的分支胶囊一致
         chip_text = info.version or "—"
         chip_w = p.fontMetrics().horizontalAdvance(chip_text) + 16
-        chip = QRectF(48, 51, chip_w, 18)
+        chip = QRectF(50, 51, chip_w, 18)
         accent = theme.st("accent", dark)
         bg = QColor(accent)
         bg.setAlpha(28)
@@ -160,19 +163,16 @@ class PluginsPage(QWidget):
         self._refresh = _PillButton(tr("刷新"), small=True, parent=self)
         self._refresh.clicked.connect(lambda: self.reload(force=True))
 
-        self._scroll = QScrollArea(self)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._scroll.viewport().setAutoFillBackground(False)
+        self._scroll = SmoothScrollArea(self)
+        self._vbar = self._scroll.attach_overlay()
         self._content = QWidget()
         self._content.setStyleSheet("background: transparent;")
         self._lay = QVBoxLayout(self._content)
-        self._lay.setContentsMargins(10, 6, 10, 12)
+        self._lay.setContentsMargins(0, 4, 0, 12)   # 行与分组标题同缩进
         self._lay.setSpacing(0)
         self._lay.addStretch(1)
         self._scroll.setWidget(self._content)
+        self.apply_style()   # 滚动区与滚动条先按当前主题上色，首屏不闪默认底色
 
     # ---------------- 数据 ----------------
 
@@ -223,27 +223,20 @@ class PluginsPage(QWidget):
     # ---------------- 主题 / 布局 ----------------
 
     def apply_style(self):
-        dark = _is_dark(self)
-        handle = theme.st("sub_text", dark).name()
-        self._scroll.setStyleSheet(f"""
-            QScrollArea {{ background: transparent; border: none; }}
-            QScrollBar:vertical {{ width: 8px; background: transparent; margin: 2px 0; }}
-            QScrollBar::handle:vertical {{ background: {handle}; border-radius: 4px;
-                                          min-height: 28px; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent; }}
-        """)
+        self._scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }")
+        self._vbar.apply_style()
         for row in self._content.findChildren(_PluginRow):
             row.update()
         self.update()
 
     def resizeEvent(self, e):
-        pr = _panel_rect(self)
-        self._refresh.move(int(pr.right()) - self._refresh.width() - 14,
-                           int(pr.top()) + 7)
-        self._scroll.setGeometry(int(pr.left()) + 1, int(pr.top()) + _BAR_H,
-                                 int(pr.width()) - 2, int(pr.height()) - _BAR_H - 1)
+        w = max(0, self.width() - 2 * _PAD)
+        self._refresh.move(_PAD + w - self._refresh.width() - 2,
+                           _SECTION_TOP + (_SECTION_H - self._refresh.height()) // 2)
+        top = _SECTION_TOP + _SECTION_H + _SECTION_GAP
+        self._scroll.setGeometry(_PAD + 2, top, max(0, w - 4),
+                                 max(0, int(self.height()) - top - 28))
         super().resizeEvent(e)
 
     def retranslate(self):
@@ -262,8 +255,7 @@ class PluginsPage(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         dark = _is_dark(self)
-        pr = _panel_rect(self)
-        rad = theme.st("panel_radius", dark)
+        w = max(0, self.width() - 2 * _PAD)
 
         p.setPen(Qt.NoPen)
         p.setBrush(theme.st("content_bg", dark))
@@ -274,44 +266,52 @@ class PluginsPage(QWidget):
         tf.setBold(True)
         p.setFont(tf)
         p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(_PAD, 28, self.width() - _PAD * 2, 30),
-                   Qt.AlignVCenter | Qt.AlignLeft, self.title)
+        p.drawText(QRectF(_PAD, 28, w, 30), Qt.AlignVCenter | Qt.AlignLeft,
+                   self.title)
         sf = QFont(self.font())
         sf.setPointSize(10)
         p.setFont(sf)
         p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(_PAD, 62, self.width() - _PAD * 2, 22),
-                   Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
+        p.drawText(QRectF(_PAD, 62, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
+                   self.subtitle)
 
-        p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(pr, rad, rad)
+        # 分组标题：左侧名称，右侧数量（刷新按钮在 resizeEvent 里贴右放）
+        gf = QFont(self.font())
+        gf.setPointSize(11)
+        gf.setBold(True)
+        p.setFont(gf)
+        p.setPen(theme.st("title_text", dark))
+        p.drawText(QRectF(_PAD + 2, _SECTION_TOP, w - 2, _SECTION_H),
+                   Qt.AlignLeft | Qt.AlignVCenter, tr("插件列表"))
 
         if self._entries and not self._loading:
-            sf8 = QFont(self.font())
-            sf8.setPointSize(8)
-            p.setFont(sf8)
+            cf = QFont(self.font())
+            cf.setPointSize(9)
+            p.setFont(cf)
             p.setPen(theme.st("sub_text", dark))
-            p.drawText(QRectF(pr.left() + 18, pr.top() + 5, pr.width() - 130,
-                              _BAR_H - 10),
-                       Qt.AlignVCenter | Qt.AlignLeft,
+            count_r = QRectF(self._refresh.x() - 180, _SECTION_TOP, 168,
+                             _SECTION_H)
+            p.drawText(count_r, Qt.AlignRight | Qt.AlignVCenter,
                        tr("共 {count} 个插件", count=len(self._entries)))
-            p.setPen(theme.st("panel_border", dark))
-            p.drawLine(int(pr.left()) + 1, int(pr.top()) + _BAR_H,
-                       int(pr.right()) - 1, int(pr.top()) + _BAR_H)
 
+        line_y = _SECTION_TOP + _SECTION_H
+        p.setPen(QPen(theme.st("panel_border", dark), 1))
+        p.drawLine(QPointF(_PAD, line_y), QPointF(_PAD + w, line_y))
+
+        body = QRectF(_PAD, line_y, w,
+                      max(0, self.height() - line_y - 28))
         if self._loading:
             p.setFont(sf)
             p.setPen(theme.st("placeholder", dark))
-            p.drawText(pr, Qt.AlignCenter, tr("正在获取插件清单…"))
+            p.drawText(body, Qt.AlignCenter, tr("正在获取插件清单…"))
         elif self._error:
             p.setFont(sf)
             p.setPen(QColor("#e03131" if not dark else "#ff6b6b"))
-            p.drawText(pr.adjusted(30, 0, -30, 0), Qt.AlignCenter, self._error)
+            p.drawText(body.adjusted(30, 0, -30, 0), Qt.AlignCenter, self._error)
         elif not self._entries:
             p.setFont(sf)
             p.setPen(theme.st("placeholder", dark))
-            p.drawText(pr, Qt.AlignCenter, tr("暂无可用插件"))
+            p.drawText(body, Qt.AlignCenter, tr("暂无可用插件"))
         p.end()
 
 
@@ -355,7 +355,7 @@ class _ImageBox(QWidget):
         dark = _is_dark(self)
         r = QRectF(self.rect()).adjusted(0, 0, 0, -6)
         p.setPen(Qt.NoPen)
-        p.setBrush(theme.st("nav_hover", dark))
+        p.setBrush(theme.st("panel_bg", dark))
         p.drawRoundedRect(r, 8, 8)
         if self._pixmap is not None:
             scaled = self._pixmap.scaled(
@@ -448,26 +448,28 @@ class PluginDetailPage(QWidget):
         self._meta.setWordWrap(True)
         lay.addWidget(self._meta)
 
-        lay.addStretch(1)
-        self._bar = _ProgressBar(self._host)
-        self._bar.hide()
-        lay.addWidget(self._bar)
-
         self._actions = QWidget(self._host)
         al = QHBoxLayout(self._actions)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(8)
-        al.addStretch(1)
         self._install = _PillButton(tr("安装"), primary=True, parent=self._actions)
         self._install.clicked.connect(lambda: self._start("install"))
         self._uninstall = MiniButton(tr("卸载"), danger=True, parent=self._actions)
         self._uninstall.clicked.connect(self._on_uninstall)
-        al.addWidget(self._uninstall)
+        # 左对齐：主操作在前，与说明文字同一列，不再漂到页面右下角
         al.addWidget(self._install)
+        al.addWidget(self._uninstall)
+        al.addStretch(1)
+        lay.addWidget(self._actions)
+
         self._status = QLabel(self._host)
         self._status.setFixedHeight(20)
         lay.addWidget(self._status)
-        lay.addWidget(self._actions)
+
+        self._bar = _ProgressBar(self._host)
+        self._bar.hide()
+        lay.addWidget(self._bar)
+        lay.addStretch(1)
 
         self.apply_style()
 
@@ -617,8 +619,8 @@ class PluginDetailPage(QWidget):
     def resizeEvent(self, e):
         pr = _panel_rect(self)
         self._back.move(_PAD, 30)
-        self._host.setGeometry(int(pr.left()) + 1, int(pr.top()) + 12,
-                               int(pr.width()) - 2, int(pr.height()) - 13)
+        self._host.setGeometry(int(pr.left()), int(pr.top()) + 10,
+                               int(pr.width()), int(pr.height()) - 11)
         super().resizeEvent(e)
 
     def retranslate(self):
@@ -632,7 +634,6 @@ class PluginDetailPage(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         dark = _is_dark(self)
         pr = _panel_rect(self)
-        rad = theme.st("panel_radius", dark)
 
         p.setPen(Qt.NoPen)
         p.setBrush(theme.st("content_bg", dark))
@@ -654,7 +655,7 @@ class PluginDetailPage(QWidget):
         p.drawText(QRectF(_PAD, 62, self.width() - _PAD * 2, 22),
                    Qt.AlignVCenter | Qt.AlignLeft, tr("插件详情"))
 
+        # 标题区与内容之间只留一条细线
         p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(pr, rad, rad)
+        p.drawLine(QPointF(pr.left(), pr.top()), QPointF(pr.right(), pr.top()))
         p.end()
