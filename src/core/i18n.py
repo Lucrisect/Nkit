@@ -517,6 +517,16 @@ _EN: dict[str, str] = {
     "源文件校验失败": "Source file verification failed",
     "目标不是文件": "Target is not a file",
     "未知的插件操作": "Unknown plugin operation",
+    # ---- 提交热力 ----
+    "提交活动": "Commit activity",
+    "正在统计提交…": "Counting commits…",
+    "近一年 {total} 次提交 · {active} 天有提交":
+        "{total} commits in the last year · {active} days",
+    "连续 {days} 天": "{days}-day streak",
+    "{count} 次提交": "{count} commits",
+    "无提交": "no commits",
+    "少": "Less",
+    "多": "More",
 }
 
 _current = LANG_ZH

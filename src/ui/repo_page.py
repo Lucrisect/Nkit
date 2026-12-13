@@ -26,10 +26,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import gitrepo, store, theme, verify
+from ..core.contrib import contrib_service
 from ..core.gitrepo import RemoteBranch, RepoInfo
 from ..core.i18n import tr
 from ..core.sysmon import monitor_service
 from .buttons import CapsuleButton
+from .heatmap import ContributionMap, ContribTip, bubble_layout
 from .resource_grid import ResourceGrid, pinned_metrics
 from .scroll import SmoothScrollArea
 
@@ -2898,7 +2900,7 @@ class GitConfigPage(QWidget):
 
 
 class HomePage(QWidget):
-    """工作台：Git 概览、压制状态与固定的资源指标。"""
+    """工作台：Git 概览、提交热力、压制状态与固定的资源指标。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2909,9 +2911,15 @@ class HomePage(QWidget):
         self._tcp_rows: list[dict] = []
         self._tcp_stamp = "--:--:--"
         self._stats_top = 0.0
+        self._grid_head = 0.0
+        self._tip = ContribTip(self)    # 悬停详情卡，画在页面上而不是热力图里
         self._grid = ResourceGrid(self)
         self._grid.hide()
         self._grid.pins_changed.connect(self._on_pins_changed)
+        self._heat = ContributionMap(self)
+        self._heat.hide()
+        self._heat.hover.connect(self._on_heat_hover)
+        contrib_service().ready.connect(self._on_heat_ready)
         # 与推送页共用同一次扫描，切页不会重复跑 git
         scan_service().finished.connect(self._on_scan_done)
         scan_service().changed.connect(self._on_scan_done)
@@ -2961,12 +2969,39 @@ class HomePage(QWidget):
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self._tip.hide()
         if self._tcp_worker is not None:
             self._tcp_worker.set_visible(False, "home")
 
     def resizeEvent(self, e):
+        self._tip.hide()                # 位置算过就作废，等下次悬停重算
         self._relayout()
         super().resizeEvent(e)
+
+    def _on_heat_hover(self, day):
+        """悬停到某天：把详情卡摆到格子附近，可伸出热力图之外。"""
+        if day is None or self._heat.isHidden():
+            self._tip.hide()
+            return
+        box = self._heat.day_rect(day)
+        if box.isNull():
+            self._tip.hide()
+            return
+        # 卡片可以伸到指标格上方，空间足够，只在仓库特别多时按 12 行封顶
+        title, rows, extra = bubble_layout(self._heat.heat(), day, 13 * 13.0, 13.0)
+        self._tip.set_content(title, rows, extra)
+        size = self._tip.size()
+        geo = self._heat.geometry()
+        cx = geo.left() + box.center().x()
+        x = int(min(max(8.0, cx - size.width() / 2),
+                    self.width() - size.width() - 8))
+        y = int(geo.top() + box.top() - size.height() - 6)
+        if y < 4:                        # 上方放不下就翻到格子下面
+            y = int(geo.top() + box.bottom() + 6)
+        y = max(4, min(y, self.height() - size.height() - 8))
+        self._tip.setGeometry(x, y, size.width(), size.height())
+        self._tip.show()
+        self._tip.raise_()
 
     def _on_pins_changed(self, _pins):
         # 固定项数量决定网格行数，需要重排 Git/状态行的位置
@@ -2974,20 +3009,42 @@ class HomePage(QWidget):
         self.update()
 
     def _relayout(self):
-        """按固定指标决定网格高度；没有固定项时不预留网格。"""
+        """自上而下排：提交热力 → 固定指标格 → Git/TCP 状态行。
+
+        热力放在最上面：它是一眼能看懂的「最近到底在不在干活」，
+        先给结论，再往下才是逐项读数。自然高度随宽度变（列距有上限），
+        所以先问它要多高，剩下的高度再分给指标格；
+        窗口太矮时舍弃热力，保住指标格至少一行 96px。
+        """
         pins = pinned_metrics()
         left, top, w = 30, 28, self.width() - 60
-        cards_top = top + 114
+        head_top = top + 86                     # 页面分隔线下方，第一个分组标题
+        heat_h = self._heat.preferred_height(w)
+        want_heat = bool(self._sources)
+        # 热力 + 一格指标（96px）+ 状态行 + 下边距，凑不出来就不画热力
+        show_heat = (want_heat and heat_h > 0
+                     and self.height() - head_top - heat_h - 68 >= 96)
+        cursor = head_top
+        if show_heat:
+            self._heat.setGeometry(left, int(cursor), int(w), int(heat_h))
+            self._heat.show()
+            cursor += heat_h + 16
+        else:
+            self._heat.hide()
+            self._tip.hide()
+
+        self._grid_head = cursor                # 「系统资源」分组标题所在行
         if not pins:
             self._grid.hide()
-            self._stats_top = cards_top
+            self._stats_top = cursor
             return
+        cards_top = cursor + 28
         rows = (len(pins) + 2) // 3
         avail = self.height() - cards_top - 80 - 12
-        ch = max(96.0, min(150.0, avail / rows))
+        ch = max(96.0, min(190.0, avail / rows))
         self._grid.set_keys(pins)
         self._grid.set_row_height(ch)
-        self._grid.setGeometry(left, cards_top, int(w), int(rows * ch))
+        self._grid.setGeometry(left, int(cards_top), int(w), int(rows * ch))
         self._grid.show()
         self._stats_top = cards_top + rows * ch + 12
 
@@ -2999,11 +3056,34 @@ class HomePage(QWidget):
             self._scanning = False
         elif not self._scanning:
             self._scanning = True
+        self._ensure_heat()
         self.update()
 
     def _on_scan_done(self, repos: list):
         self._scanning = False
         self._repos = repos
+        self._ensure_heat()
+        self._relayout()
+        self.update()
+
+    def _ensure_heat(self):
+        """仓库列表变了才重扫提交；refs 没动的仓库直接吃缓存。"""
+        if not self._repos:
+            return
+        svc = contrib_service()
+        fresh = svc.ensure([r.path for r in self._repos], self._heat.start_date())
+        # 结果可能早就有了（切页回来 / 别处先扫过），此时不会再有 ready 信号
+        if fresh and svc.heat() is not None and self._heat.heat() is not svc.heat():
+            self._heat.set_heat(svc.heat())
+
+    def _on_heat_ready(self, heat):
+        self._heat.set_heat(heat)
+        if self.isVisible():
+            self._relayout()
+
+    def retranslate(self):
+        """热力图与状态行都是自绘文案，语言切换后一起重画。"""
+        self._heat.update()
         self.update()
 
     def paintEvent(self, _):
@@ -3046,13 +3126,13 @@ class HomePage(QWidget):
             lf.setBold(True)
             p.setFont(lf)
             p.setPen(theme.st("section_text", dark))
-            p.drawText(QRectF(left, top + 86, 120, 18),
+            p.drawText(QRectF(left, self._grid_head, 120, 18),
                        Qt.AlignLeft | Qt.AlignVCenter, tr("系统资源"))
             sf = QFont(self.font())
             sf.setPointSize(8)
             p.setFont(sf)
             p.setPen(theme.st("placeholder", dark))
-            p.drawText(QRectF(left, top + 86, w, 18),
+            p.drawText(QRectF(left, self._grid_head, w, 18),
                        Qt.AlignRight | Qt.AlignVCenter, tr("过去 60 秒"))
 
         tag_f = QFont(self.font())
@@ -3098,7 +3178,8 @@ class HomePage(QWidget):
             self._paint_facts(p, dark, left + 50, cursor + 10, tcp_facts)
 
         # 没有固定指标、也没有任何状态可报时，在内容区居中留一句占位
-        if not pins and not show_git and not running:
+        # （热力图在场时内容已被它占住，这句会压在图上，跳过）
+        if not pins and not show_git and not running and self._heat.isHidden():
             gf = QFont(self.font())
             gf.setPointSize(9)
             p.setFont(gf)

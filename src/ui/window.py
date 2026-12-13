@@ -2048,7 +2048,7 @@ class AppWindow(QWidget):
         if self.about_page is not None:
             self.about_page.retranslate()
         if self.home_page is not None:
-            self.home_page.update()
+            self.home_page.retranslate()
         if self.status_page is not None:
             self.status_page.retranslate()
         if self.env_page is not None:
