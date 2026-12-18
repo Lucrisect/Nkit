@@ -258,6 +258,17 @@ _EN: dict[str, str] = {
         "Click “Delete” again to remove remote {name}",
     "删除失败：{err}": "Failed to delete: {err}",
     "已移除远程 {name}": "Removed remote {name}",
+    "远程分支引用": "Remote branch refs",
+    "仅删除本地保存的引用，不影响远端仓库":
+        "Removes only local refs; the remote repository is untouched",
+    "没有本地保存的远程分支引用。":
+        "No remote branch refs stored locally.",
+    "删除本地保存的该远程分支引用（不动远端）":
+        "Delete this locally stored remote branch ref (remote untouched)",
+    "再次点击「删除」以移除本地引用 {ref}":
+        "Click “Delete” again to remove local ref {ref}",
+    "已移除本地引用 {ref}": "Removed local ref {ref}",
+    "不是有效的远程分支引用": "Not a valid remote branch ref",
     "无法打开目录": "Cannot open the folder",
     "当前处于游离 HEAD，无法推送": "Cannot push in detached HEAD state",
     "还没有选择批量推送目标": "No bulk push targets selected",

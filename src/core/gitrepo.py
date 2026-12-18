@@ -42,6 +42,24 @@ class RemoteBranch:
 
 
 @dataclass
+class RemoteRef:
+    """本地保存的一条远程分支引用（refs/remotes/<remote>/<branch>）。"""
+
+    remote: str
+    branch: str          # 可含斜杠，如 feature/test
+    short: str           # 指向提交的短哈希
+    subject: str         # 指向提交的说明
+
+    @property
+    def full_ref(self) -> str:
+        return f"refs/remotes/{self.remote}/{self.branch}"
+
+    @property
+    def label(self) -> str:
+        return f"{self.remote}/{self.branch}"
+
+
+@dataclass
 class RepoInfo:
     path: Path
     name: str
@@ -356,6 +374,38 @@ def remote_entries(path: Path) -> list[tuple[str, str]]:
         seen.add(parts[0])
         entries.append((parts[0], parts[1]))
     return entries
+
+
+def remote_refs(path: Path) -> list[RemoteRef]:
+    """列出本地保存的远程分支引用，按 git 顺序返回；跳过 origin/HEAD 这类符号引用。"""
+    ok, out = _git(
+        Path(path), "for-each-ref",
+        "--format=%(refname)%09%(symref)%09%(objectname:short)%09%(subject)",
+        "refs/remotes",
+    )
+    if not ok:
+        return []
+    refs: list[RemoteRef] = []
+    for line in out.splitlines():
+        parts = line.split("\t", 3)
+        if len(parts) < 4:
+            continue
+        name, symref, short, subject = parts
+        if symref or not name.startswith("refs/remotes/"):
+            continue
+        rest = name[len("refs/remotes/"):]
+        if "/" not in rest:
+            continue
+        remote, branch = rest.split("/", 1)
+        refs.append(RemoteRef(remote, branch, short, subject))
+    return refs
+
+
+def delete_remote_ref(path: Path, ref: str) -> tuple[bool, str]:
+    """删除本地保存的一条远程分支引用；不动远端，也不动本地分支。"""
+    if not ref.startswith("refs/remotes/") or len(ref) <= len("refs/remotes/"):
+        return False, tr("不是有效的远程分支引用")
+    return _run_git(Path(path), "update-ref", "-d", ref)
 
 
 def current_branch(path: Path) -> str:

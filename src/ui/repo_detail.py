@@ -436,6 +436,97 @@ class RemoteRow(QWidget):
         self._place_buttons()
 
 
+class RemoteRefRow(QWidget):
+    """一行本地保存的远程分支引用：名称 + 短哈希/说明 + 删除。"""
+
+    H = 46
+
+    remove_requested = Signal(str)
+
+    def __init__(self, ref, parent=None):
+        super().__init__(parent)
+        self.ref = ref
+        self._hover = False
+        self._busy = False
+        self.remove_btn = MiniButton(tr("删除"), danger=True, parent=self)
+        self.remove_btn.clicked.connect(lambda: self.remove_requested.emit(self.ref.full_ref))
+        self.retranslate_tips()
+        self.setFixedHeight(self.H)
+        self.setMouseTracking(True)
+
+    def retranslate_tips(self):
+        self.remove_btn.setToolTip(tr("删除本地保存的该远程分支引用（不动远端）"))
+
+    def retranslate(self):
+        self.remove_btn.set_text(tr("删除"))
+        self.retranslate_tips()
+        self._place_button()
+
+    def set_busy(self, busy: bool):
+        self._busy = busy
+        self._hover = False
+        self.remove_btn.set_enabled(not busy)
+        self.update()
+
+    def set_remove_armed(self, armed: bool):
+        self.remove_btn.set_armed(armed)
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+        super().leaveEvent(e)
+
+    def _place_button(self):
+        self.remove_btn.move(self.width() - 14 - self.remove_btn.width(),
+                             (self.height() - self.remove_btn.height()) // 2)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_button()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self._busy:
+            p.setOpacity(0.55)
+        dark = _is_dark(self)
+        w, h = self.width(), self.height()
+        if self._hover:
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.st("nav_hover", dark))
+            p.drawRect(0, 0, w, h)
+
+        left = 46
+        right = self.remove_btn.x() - 10 if self.remove_btn.x() > 46 else w - 80
+
+        f = QFont(self.font())
+        f.setPointSize(9)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(theme.st("title_text", dark))
+        p.drawText(QRectF(left, 5, max(0, right - left), 18),
+                   Qt.AlignVCenter | Qt.AlignLeft,
+                   _elide(p, self.ref.label, max(0, right - left)))
+
+        sub = f"{self.ref.short} · {self.ref.subject}" if self.ref.subject else self.ref.short
+        f.setPointSize(8)
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(theme.st("sub_text", dark))
+        p.drawText(QRectF(left, 23, max(0, right - left), 16),
+                   Qt.AlignVCenter | Qt.AlignLeft,
+                   _elide(p, sub, max(0, right - left)))
+
+        p.setPen(theme.st("panel_border", dark))
+        p.drawLine(46, h - 1, w - 14, h - 1)
+        p.end()
+
+
 class RemoteEditor(QWidget):
     """内联的远程编辑条：名称 + 地址 + 保存/取消，避免弹窗打断操作。"""
 
@@ -550,6 +641,8 @@ class RepoDetailPage(QWidget):
         self._repo: RepoInfo | None = None
         self._remotes: list[tuple[str, str]] = []
         self._rows: dict[str, RemoteRow] = {}
+        self._ref_rows: dict[str, RemoteRefRow] = {}
+        self._ref_hint: QLabel | None = None
         self._targets: set[str] = set()
         self._upstream_remote = ""
         self._busy = False
@@ -558,6 +651,7 @@ class RepoDetailPage(QWidget):
         self._queue: list[str] = []
         self._failures: list[str] = []
         self._armed: str | None = None
+        self._armed_ref: str | None = None
         self._status_text = ""
         self._status_kind = "idle"
         self._hint: QLabel | None = None
@@ -618,6 +712,27 @@ class RepoDetailPage(QWidget):
         self.editor.saved.connect(self._save_remote)
         self.editor.cancelled.connect(self.editor.hide)
         lay.addWidget(self.editor)
+
+        lay.addSpacing(14)
+        ref_head = QWidget(self.content)
+        rl = QHBoxLayout(ref_head)
+        rl.setContentsMargins(18, 0, 14, 0)
+        rl.setSpacing(8)
+        self.ref_title = QLabel(tr("远程分支引用"), ref_head)
+        self.ref_hint = QLabel(tr("仅删除本地保存的引用，不影响远端仓库"), ref_head)
+        self.ref_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        rl.addWidget(self.ref_title, 0, Qt.AlignVCenter)
+        rl.addSpacing(6)
+        rl.addWidget(self.ref_hint, 1, Qt.AlignVCenter)
+        ref_head.setFixedHeight(36)
+        lay.addWidget(ref_head)
+
+        self.refs_host = QWidget(self.content)
+        self.refs_lay = QVBoxLayout(self.refs_host)
+        self.refs_lay.setContentsMargins(0, 0, 0, 0)
+        self.refs_lay.setSpacing(0)
+        lay.addWidget(self.refs_host)
+
         lay.addStretch(1)
 
         self.scroll.setWidget(self.content)
@@ -677,6 +792,7 @@ class RepoDetailPage(QWidget):
             self._set_status(tr("无法读取该仓库：目录不存在或不是 git 仓库"), "error")
         self._load_targets()
         self._rebuild_rows()
+        self._rebuild_refs()
         self._refresh_overview()
         self._refresh_buttons()
         self._vbar.resize_to_area()
@@ -755,6 +871,34 @@ class RepoDetailPage(QWidget):
             self.remotes_lay.addWidget(row)
             self._rows[name] = row
 
+    def _rebuild_refs(self):
+        while self.refs_lay.count():
+            item = self.refs_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._ref_rows.clear()
+        self._ref_hint = None
+
+        refs = (gitrepo.remote_refs(self._path)
+                if self._path is not None and self._repo is not None else [])
+        if not refs:
+            hint = QLabel(tr("没有本地保存的远程分支引用。"), self.refs_host)
+            hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            hint.setContentsMargins(46, 4, 24, 10)
+            self.refs_lay.addWidget(hint)
+            self._ref_hint = hint
+            self._style_ref_hint()
+            return
+
+        for ref in refs:
+            row = RemoteRefRow(ref, self.refs_host)
+            row.remove_requested.connect(self._remove_ref)
+            row.set_busy(self._busy)
+            self.refs_lay.addWidget(row)
+            self._ref_rows[ref.full_ref] = row
+
     def _refresh_overview(self):
         if self._repo is None:
             self.overview.set_items([
@@ -786,6 +930,8 @@ class RepoDetailPage(QWidget):
     def _set_busy(self, busy: bool):
         self._busy = busy
         for row in self._rows.values():
+            row.set_busy(busy)
+        for row in self._ref_rows.values():
             row.set_busy(busy)
         self.editor.setEnabled(not busy)
         self._refresh_buttons()
@@ -822,11 +968,17 @@ class RepoDetailPage(QWidget):
         self.sec_hint.setText(tr("点击条目=批量推送目标，星标=当前分支上游远程"))
         self.add_btn.set_text(tr("添加远程"))
         self.push_all_btn.set_text(tr("推送全部目标"))
+        self.ref_title.setText(tr("远程分支引用"))
+        self.ref_hint.setText(tr("仅删除本地保存的引用，不影响远端仓库"))
         self.editor.retranslate()
         if self._hint is not None:
             self._hint.setText(tr("还没有远程仓库。点击右上角「添加远程」填写名称与地址，"
                                   "之后就能在这里推送、拉取。"))
+        if self._ref_hint is not None:
+            self._ref_hint.setText(tr("没有本地保存的远程分支引用。"))
         for row in self._rows.values():
+            row.retranslate()
+        for row in self._ref_rows.values():
             row.retranslate()
         self._place_top_buttons()
         self._refresh_overview()
@@ -952,9 +1104,18 @@ class RepoDetailPage(QWidget):
         self.sec_hint.setFont(f2)
         self.sec_hint.setStyleSheet(
             f"color: {sub.name()}; background: transparent;")
+        self.ref_title.setFont(f)
+        self.ref_title.setStyleSheet(
+            f"color: {title.name()}; background: transparent;")
+        self.ref_hint.setFont(f2)
+        self.ref_hint.setStyleSheet(
+            f"color: {sub.name()}; background: transparent;")
 
         self._style_hint()
+        self._style_ref_hint()
         for row in self._rows.values():
+            row.update()
+        for row in self._ref_rows.values():
             row.update()
         self.overview.update()
         self.editor.update()
@@ -968,6 +1129,16 @@ class RepoDetailPage(QWidget):
         f.setPointSize(8)
         self._hint.setFont(f)
         self._hint.setStyleSheet(
+            f"color: {theme.st('sub_text', dark).name()}; background: transparent;")
+
+    def _style_ref_hint(self):
+        if self._ref_hint is None:
+            return
+        dark = _is_dark(self)
+        f = QFont(self.font())
+        f.setPointSize(8)
+        self._ref_hint.setFont(f)
+        self._ref_hint.setStyleSheet(
             f"color: {theme.st('sub_text', dark).name()}; background: transparent;")
 
     # ---------- 目标与远程配置 ----------
@@ -1084,10 +1255,36 @@ class RepoDetailPage(QWidget):
         self._set_status(tr("已移除远程 {name}", name=name), "success")
         self._after_change()
 
+    def _remove_ref(self, full_ref: str):
+        """删除本地保存的远程分支引用：首次点击待确认，再次点击才执行。"""
+        if self._busy or self._path is None:
+            return
+        label = full_ref[len("refs/remotes/"):] if full_ref.startswith("refs/remotes/") else full_ref
+        if self._armed_ref != full_ref:
+            self._disarm()
+            self._armed_ref = full_ref
+            row = self._ref_rows.get(full_ref)
+            if row is not None:
+                row.set_remove_armed(True)
+            self._set_status(tr("再次点击「删除」以移除本地引用 {ref}", ref=label), "idle")
+            self._arm_timer.start()
+            return
+
+        self._disarm()
+        ok, out = gitrepo.delete_remote_ref(self._path, full_ref)
+        if not ok:
+            self._set_status(tr("删除失败：{err}", err=_brief_error(out)), "error")
+            return
+        self._set_status(tr("已移除本地引用 {ref}", ref=label), "success")
+        self._after_change()
+
     def _disarm(self):
         self._armed = None
+        self._armed_ref = None
         self._arm_timer.stop()
         for row in self._rows.values():
+            row.set_remove_armed(False)
+        for row in self._ref_rows.values():
             row.set_remove_armed(False)
 
     def _open_folder(self):
