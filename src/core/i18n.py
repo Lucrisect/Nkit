@@ -458,6 +458,22 @@ _EN: dict[str, str] = {
     "工具箱": "Toolbox",
     "拓展功能集合，选一个工具开始": "A set of extra tools — pick one to start",
     "可用工具": "Available tools",
+    "GitHub 下载器": "GitHub downloader",
+    "粘贴链接，自动套用加速前缀后交给浏览器下载":
+        "Paste a link, apply an accelerator prefix and download in your browser",
+    "粘贴 GitHub 链接，套用加速前缀后交给浏览器下载":
+        "Paste a GitHub link, apply an accelerator prefix and open it in your browser",
+    "加速链": "Accelerator",
+    "下载链接": "Download link",
+    "粘贴 GitHub 文件或 Release 下载链接":
+        "Paste a GitHub file or release download link",
+    "支持 github.com、raw.githubusercontent.com 等下载链接":
+        "Works with github.com, raw.githubusercontent.com and similar links",
+    "复制链接": "Copy link",
+    "浏览器打开": "Open in browser",
+    "已复制到剪贴板": "Copied to clipboard",
+    "已在浏览器中打开": "Opened in your browser",
+    "请粘贴有效的 GitHub 链接": "Paste a valid GitHub link first",
     "插件列表": "Plugin list",
     "MSIX 图标生成": "MSIX icon generator",
     "拖入一张 PNG，一次生成 40 张 MSIX 打包图标":

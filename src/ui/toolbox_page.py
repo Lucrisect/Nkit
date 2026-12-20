@@ -7,21 +7,134 @@ Licensed under the GNU General Public License v3.0.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import (
-    QColor, QFont, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QShortcut,
+    QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence,
+    QPainter, QPainterPath, QPalette, QPen, QShortcut,
 )
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..core import msix_icon, theme
+from ..core import msix_icon, store, theme
 from ..core.i18n import tr
 from .repo_detail import MiniButton
 from .tcp_page import _PillButton, _UnderlineInput
 
 _PAD = 30
 _HEADER_H = 72
+
+GITHUB_ACCELS = (
+    ("https://ghfast.top/", "ghfast"),
+    ("https://gh-proxy.com/", "gh-proxy"),
+    ("https://ghproxy.net/", "ghproxy"),
+    ("https://github.moeyy.xyz/", "moeyy"),
+)
+_GITHUB_HOSTS = {
+    "github.com", "www.github.com", "raw.githubusercontent.com",
+    "gist.githubusercontent.com", "codeload.github.com",
+    "objects.githubusercontent.com",
+}
+
+
+def build_download_url(raw: str, prefix: str) -> str:
+    """从输入里取出 GitHub 链接并套用加速前缀；识别不出时返回空串。"""
+    text = raw.strip()
+    if not text:
+        return ""
+    base = prefix.rstrip("/") + "/"
+    for m in re.finditer(r"https?://", text):
+        cand = re.split(r"\s", text[m.start():], maxsplit=1)[0]
+        host = (urlsplit(cand).hostname or "").lower()
+        if host in _GITHUB_HOSTS or host.endswith(".githubusercontent.com"):
+            return base + cand
+    low = text.lower()
+    if any(low.startswith(h + "/") for h in _GITHUB_HOSTS):
+        return base + "https://" + text
+    return ""
+
+
+class _AccelChips(QWidget):
+    """加速链胶囊：点击切换，选中项填充强调色。"""
+
+    picked = Signal(str)
+
+    def __init__(self, items, value: str = "", parent=None):
+        super().__init__(parent)
+        self._items = list(items)
+        known = [p for p, _ in self._items]
+        self._value = value if value in known else (known[0] if known else "")
+        self._hover = -1
+        f = QFont(self.font())
+        f.setPointSize(9)
+        self.setFont(f)
+        self.setFixedHeight(28)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def value(self) -> str:
+        return self._value
+
+    def _rects(self) -> list[QRectF]:
+        fm = QFontMetrics(self.font())
+        rects, x = [], 0.0
+        for _prefix, label in self._items:
+            w = fm.horizontalAdvance(label) + 26
+            rects.append(QRectF(x, 0, w, self.height()))
+            x += w + 8
+        return rects
+
+    def _index_at(self, pos) -> int:
+        for i, r in enumerate(self._rects()):
+            if r.contains(pos):
+                return i
+        return -1
+
+    def mouseMoveEvent(self, e):
+        i = self._index_at(e.position())
+        if i != self._hover:
+            self._hover = i
+            self.update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = -1
+        self.update()
+        super().leaveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        i = self._index_at(e.position())
+        if i >= 0 and e.button() == Qt.LeftButton:
+            prefix = self._items[i][0]
+            if prefix != self._value:
+                self._value = prefix
+                self.picked.emit(prefix)
+                self.update()
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        dark = _is_dark(self)
+        f = QFont(self.font())
+        f.setPointSize(9)
+        p.setFont(f)
+        for i, ((prefix, label), r) in enumerate(zip(self._items, self._rects())):
+            active = prefix == self._value
+            box = r.adjusted(0.5, 0.5, -0.5, -0.5)
+            if active:
+                p.setPen(Qt.NoPen)
+                p.setBrush(theme.st("accent", dark))
+            else:
+                p.setPen(QPen(theme.st("panel_border", dark), 1))
+                p.setBrush(theme.st("nav_hover", dark) if i == self._hover
+                          else Qt.NoBrush)
+            p.drawRoundedRect(box, box.height() / 2, box.height() / 2)
+            p.setPen(QColor("#ffffff") if active else theme.st("sub_text", dark))
+            p.drawText(box, Qt.AlignCenter, label)
+        p.end()
 _SECTION_TOP = 102     # 分组标题基线（与「配置」「环境」页一致）
 _SECTION_H = 24        # 标题行高
 _SECTION_GAP = 12      # 细线到首行的间距
@@ -103,6 +216,12 @@ class _FeatureRow(QWidget):
             # 圆圈加斜杠：压制/阻断
             p.drawEllipse(QPointF(cx, cy), 6.8, 6.8)
             p.drawLine(QPointF(cx - 4.8, cy - 4.8), QPointF(cx + 4.8, cy + 4.8))
+        elif self.icon == "download":
+            # 下箭头与托盘：下载
+            p.drawLine(QPointF(cx, cy - 6.5), QPointF(cx, cy + 1.5))
+            p.drawPolyline([QPointF(cx - 4, cy - 2), QPointF(cx, cy + 2),
+                            QPointF(cx + 4, cy - 2)])
+            p.drawLine(QPointF(cx - 7, cy + 6), QPointF(cx + 7, cy + 6))
         else:
             # 图片：用于 MSIX 图标生成的源图
             r = QRectF(cx - 8, cy - 6, 16, 12)
@@ -157,9 +276,13 @@ class ToolboxPage(QWidget):
                         "image", self),
             _FeatureRow(tr("TCP 压制"),
                         tr("阻断指定设备经本机热点上网"), "block", self),
+            _FeatureRow(tr("GitHub 下载器"),
+                        tr("粘贴链接，自动套用加速前缀后交给浏览器下载"),
+                        "download", self),
         ]
         self._rows[0].activated.connect(lambda: self.feature_requested.emit("msix"))
         self._rows[1].activated.connect(lambda: self.feature_requested.emit("tcp"))
+        self._rows[2].activated.connect(lambda: self.feature_requested.emit("github"))
 
     def resizeEvent(self, e):
         x = _PAD + 2
@@ -179,6 +302,9 @@ class ToolboxPage(QWidget):
         self._rows[1].retranslate(
             tr("TCP 压制"),
             tr("阻断指定设备经本机热点上网"))
+        self._rows[2].retranslate(
+            tr("GitHub 下载器"),
+            tr("粘贴链接，自动套用加速前缀后交给浏览器下载"))
         self.update()
 
     def paintEvent(self, _):
@@ -548,3 +674,189 @@ class MsixIconPage(QWidget):
         worker = self._worker
         if worker is not None and worker.isRunning():
             worker.wait(4000)
+
+
+class GithubDlPage(QWidget):
+    """GitHub 下载器：拼接加速链后交给系统浏览器下载。"""
+
+    back_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.title = tr("GitHub 下载器")
+        self.subtitle = tr("粘贴 GitHub 链接，套用加速前缀后交给浏览器下载")
+        self._target = ""
+
+        self._back = MiniButton(tr("返回"), parent=self)
+        self._back.clicked.connect(self.back_requested)
+
+        self._host = QWidget(self)
+        self._host.setAttribute(Qt.WA_TranslucentBackground)
+        lay = QVBoxLayout(self._host)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        acc_row = QHBoxLayout()
+        acc_row.setSpacing(10)
+        self._accel_label = QLabel(tr("加速链"), self._host)
+        self._chips = _AccelChips(GITHUB_ACCELS, str(store.get("github_accel", "")),
+                                  self._host)
+        self._chips.picked.connect(self._on_prefix_picked)
+        acc_row.addWidget(self._accel_label, 0)
+        acc_row.addWidget(self._chips, 1)
+        lay.addLayout(acc_row)
+
+        self._link_label = QLabel(tr("下载链接"), self._host)
+        lay.addWidget(self._link_label)
+
+        self._url = _UnderlineInput(self._host)
+        self._url.setPlaceholderText(tr("粘贴 GitHub 文件或 Release 下载链接"))
+        self._url.textChanged.connect(self._on_text_changed)
+        self._url.returnPressed.connect(self._open_in_browser)
+        lay.addWidget(self._url)
+
+        self._tip = QLabel(tr("支持 github.com、raw.githubusercontent.com 等下载链接"),
+                           self._host)
+        lay.addWidget(self._tip)
+        lay.addStretch(1)
+
+        # 操作按钮靠右下，状态提示占左侧剩余空间
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+        self._copy = _PillButton(tr("复制链接"), parent=self._host)
+        self._copy.clicked.connect(self._copy_link)
+        self._open = _PillButton(tr("浏览器打开"), primary=True, parent=self._host)
+        self._open.clicked.connect(self._open_in_browser)
+        self._status = QLabel(self._host)
+        self._status.setFixedHeight(20)
+        bottom.addWidget(self._status, 1, Qt.AlignVCenter)
+        bottom.addWidget(self._copy, 0, Qt.AlignVCenter)
+        bottom.addWidget(self._open, 0, Qt.AlignVCenter)
+        lay.addLayout(bottom)
+
+        self._esc = QShortcut(QKeySequence("Escape"), self)
+        self._esc.setContext(Qt.WindowShortcut)
+        self._esc.activated.connect(self.back_requested)
+
+        self.apply_style()
+        self._sync_actions()
+
+    def apply_style(self):
+        """把主题色写进标签与输入框。"""
+        dark = _is_dark(self)
+        sub = theme.st("sub_text", dark).name()
+        title = theme.st("title_text", dark).name()
+        self._accel_label.setStyleSheet(
+            f"QLabel {{ color: {title}; font-size: 10pt; background: transparent; }}")
+        self._link_label.setStyleSheet(
+            f"QLabel {{ color: {title}; font-size: 10pt; background: transparent; }}")
+        self._tip.setStyleSheet(
+            f"QLabel {{ color: {sub}; font-size: 9pt; background: transparent; }}")
+        self._status.setStyleSheet("QLabel { font-size: 9pt; background: transparent; }")
+
+        pal = self._url.palette()
+        pal.setColor(QPalette.ColorRole.Text, theme.st("title_text", dark))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, theme.st("placeholder", dark))
+        pal.setColor(QPalette.ColorRole.Highlight, theme.st("accent", dark))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+        self._url.setPalette(pal)
+        self._url.setStyleSheet(
+            "QLineEdit { background: transparent; border: none; font-size: 10pt; }")
+        self._chips.update()
+        self._sync_actions()
+        self.update()
+
+    def resizeEvent(self, e):
+        pr = _panel_rect(self)
+        self._back.move(_PAD, 30)
+        self._host.setGeometry(int(pr.left()), int(pr.top()) + 10,
+                               int(pr.width()), int(pr.height()) - 11)
+        super().resizeEvent(e)
+
+    def mousePressEvent(self, e):
+        # 点击页面空白处时收回输入框焦点，下划线随之复位
+        self._url.clearFocus()
+        super().mousePressEvent(e)
+
+    def retranslate(self):
+        self.title = tr("GitHub 下载器")
+        self.subtitle = tr("粘贴 GitHub 链接，套用加速前缀后交给浏览器下载")
+        self._back.set_text(tr("返回"))
+        self._accel_label.setText(tr("加速链"))
+        self._link_label.setText(tr("下载链接"))
+        self._url.setPlaceholderText(tr("粘贴 GitHub 文件或 Release 下载链接"))
+        self._tip.setText(tr("支持 github.com、raw.githubusercontent.com 等下载链接"))
+        self._copy.set_text(tr("复制链接"))
+        self._open.set_text(tr("浏览器打开"))
+        self._set_status("")
+        self._sync_actions()
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        dark = _is_dark(self)
+        pr = _panel_rect(self)
+
+        p.setPen(Qt.NoPen)
+        p.setBrush(theme.st("content_bg", dark))
+        p.drawRect(self.rect())
+
+        tf = QFont(self.font())
+        tf.setPointSize(18)
+        tf.setBold(True)
+        p.setFont(tf)
+        p.setPen(theme.st("title_text", dark))
+        p.drawText(QRectF(self._back.x() + self._back.width() + 12, 28,
+                          self.width() - _PAD * 2, 30),
+                   Qt.AlignVCenter | Qt.AlignLeft, self.title)
+        sf = QFont(self.font())
+        sf.setPointSize(10)
+        p.setFont(sf)
+        p.setPen(theme.st("sub_text", dark))
+        p.drawText(QRectF(_PAD, 62, self.width() - _PAD * 2, 22),
+                   Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
+
+        p.setPen(QPen(theme.st("panel_border", dark), 1))
+        p.drawLine(QPointF(pr.left(), pr.top()), QPointF(pr.right(), pr.top()))
+        p.end()
+
+    def _on_text_changed(self, _text: str):
+        self._set_status("")
+        self._sync_actions()
+
+    def _on_prefix_picked(self, prefix: str):
+        store.set_value("github_accel", prefix)
+        self._sync_actions()
+
+    def _sync_actions(self):
+        """按当前输入与加速链刷新目标链接与按钮可用态。"""
+        self._target = build_download_url(self._url.text(), self._chips.value())
+        ok = bool(self._target)
+        self._copy.set_enabled(ok)
+        self._open.set_enabled(ok)
+
+    def _set_status(self, text: str, kind: str = "idle"):
+        dark = _is_dark(self)
+        colors = {
+            "idle": theme.st("sub_text", dark),
+            "ok": QColor("#2f9e44" if not dark else "#51cf66"),
+            "error": QColor("#e03131" if not dark else "#ff6b6b"),
+        }
+        self._status.setText(text)
+        self._status.setStyleSheet(
+            "QLabel { color: %s; font-size: 9pt; background: transparent; }"
+            % colors.get(kind, colors["idle"]).name())
+
+    def _copy_link(self):
+        if not self._target:
+            return
+        QGuiApplication.clipboard().setText(self._target)
+        self._set_status(tr("已复制到剪贴板"), "ok")
+
+    def _open_in_browser(self):
+        if not self._target:
+            self._set_status(tr("请粘贴有效的 GitHub 链接"), "error")
+            return
+        QDesktopServices.openUrl(QUrl(self._target))
+        self._set_status(tr("已在浏览器中打开"), "ok")

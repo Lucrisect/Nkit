@@ -34,7 +34,7 @@ from .repo_detail import RepoDetailPage
 from .env_page import EnvPage
 from .resource_grid import StatusPage, system_info
 from .tcp_page import TcpBlockPage
-from .toolbox_page import MsixIconPage, ToolboxPage
+from .toolbox_page import GithubDlPage, MsixIconPage, ToolboxPage
 from .plugins_page import PluginDetailPage, PluginsPage
 from .update_dialog import UpdateDialog
 
@@ -1696,6 +1696,7 @@ class AppWindow(QWidget):
         self.tcp_page = None
         self.toolbox_page = None
         self.msix_page = None
+        self.ghdl_page = None
         self.plugins_page = None
         self.plugin_detail = None
         self._sensitive_busy = False   # 关闭二次校验的验证进行中，防止重复触发
@@ -1753,6 +1754,11 @@ class AppWindow(QWidget):
         self.tcp_page = TcpBlockPage()
         self.add_page("toolbox_tcp", self.tcp_page)
         self.tcp_page.back_requested.connect(
+            lambda: self._switch_page("toolbox", back=True))
+
+        self.ghdl_page = GithubDlPage()
+        self.add_page("toolbox_github", self.ghdl_page)
+        self.ghdl_page.back_requested.connect(
             lambda: self._switch_page("toolbox", back=True))
         # 工作台复用压制线程，仅用于展示运行中的 TCP 状态行
         if self.home_page is not None:
@@ -1869,7 +1875,8 @@ class AppWindow(QWidget):
 
     def _open_tool_feature(self, key: str):
         """从工具箱进入子功能：侧栏高亮仍留在「工具箱」。"""
-        target = {"msix": "toolbox_msix", "tcp": "toolbox_tcp"}.get(key)
+        target = {"msix": "toolbox_msix", "tcp": "toolbox_tcp",
+                  "github": "toolbox_github"}.get(key)
         if target is None:
             return
         for item in self.sidebar.nav_items:
@@ -1983,6 +1990,8 @@ class AppWindow(QWidget):
             self.toolbox_page.update()
         if self.msix_page is not None:
             self.msix_page.apply_style()
+        if self.ghdl_page is not None:
+            self.ghdl_page.apply_style()
         if self.plugins_page is not None:
             self.plugins_page.apply_style()
         if self.plugin_detail is not None:
@@ -2059,6 +2068,8 @@ class AppWindow(QWidget):
             self.toolbox_page.retranslate()
         if self.msix_page is not None:
             self.msix_page.retranslate()
+        if self.ghdl_page is not None:
+            self.ghdl_page.retranslate()
         if self.plugins_page is not None:
             self.plugins_page.retranslate()
         if self.plugin_detail is not None:
@@ -2112,6 +2123,8 @@ class AppWindow(QWidget):
             self.toolbox_page.update()
         if self.msix_page is not None:
             self.msix_page.apply_style()
+        if self.ghdl_page is not None:
+            self.ghdl_page.apply_style()
         if self.plugins_page is not None:
             self.plugins_page.apply_style()
         if self.plugin_detail is not None:
