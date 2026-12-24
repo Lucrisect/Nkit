@@ -852,6 +852,7 @@ class GithubDlPage(QWidget):
         if not self._target:
             return
         QGuiApplication.clipboard().setText(self._target)
+        self._url.clear()
         self._set_status(tr("已复制到剪贴板"), "ok")
 
     def _open_in_browser(self):
@@ -859,4 +860,5 @@ class GithubDlPage(QWidget):
             self._set_status(tr("请粘贴有效的 GitHub 链接"), "error")
             return
         QDesktopServices.openUrl(QUrl(self._target))
+        self._url.clear()
         self._set_status(tr("已在浏览器中打开"), "ok")
