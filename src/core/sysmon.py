@@ -1,7 +1,7 @@
 """
 系统资源采样
 用 psutil 读取 CPU/内存/磁盘/网络，用 Windows PDH 计数器读取显卡与显存。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

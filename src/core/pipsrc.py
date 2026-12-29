@@ -1,7 +1,7 @@
 """
 pip 镜像源
 读写 pip 配置文件并切换 index-url，改完即对后续 pip 命令生效。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

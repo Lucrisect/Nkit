@@ -1,7 +1,7 @@
 """
 TCP 压制助手
 主程序保持普通权限，助手在独立提权进程里执行 netsh 邻居表命令。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

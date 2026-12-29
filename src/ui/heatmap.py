@@ -1,7 +1,7 @@
 """
 提交热力图
 GitHub 风格的年历方格：一格一天，一列一周（周日起），格色按当天提交数分五档。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

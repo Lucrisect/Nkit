@@ -1,7 +1,7 @@
 """
 开机自启
 用计划任务在登录时启动 Nkit，任务不提权以保证主程序仍是普通权限。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

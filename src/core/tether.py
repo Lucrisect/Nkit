@@ -1,7 +1,7 @@
 """
 热点客户端查询
 走 WinRT 取系统识别的连接列表与设备名，比 ARP 表准确且不会残留陈旧条目。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

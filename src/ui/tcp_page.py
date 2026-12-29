@@ -1,7 +1,7 @@
 """
 TCP 压制页
 实时列出热点下挂设备，勾选或手动填 MAC 后开始压制；压制线程常驻，切页只影响显示。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

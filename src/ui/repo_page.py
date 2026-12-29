@@ -1,7 +1,7 @@
 """
 仓库页
 目录与仓库列表，以及在原条目位置展开的推送详情。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

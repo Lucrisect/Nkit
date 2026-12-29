@@ -1,42 +1,47 @@
 """
 主窗口
 侧栏导航、页面堆栈、窗口动画与托盘行为。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 
-import os
 import sys
-import threading
 
 from PySide6.QtCore import (
     Qt, QRectF, QRect, Signal, QPointF, QEasingCurve, QVariantAnimation,
-    QAbstractAnimation, QTimer, QEvent, QUrl,
+    QAbstractAnimation, QTimer, QEvent,
 )
 from PySide6.QtGui import (
     QPainter, QColor, QPainterPath, QFont, QPen, QPalette, QGuiApplication, QLinearGradient,
-    QCursor, QFontMetrics, QDesktopServices, QIcon,
+    QCursor, QFontMetrics,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget,
     QGraphicsOpacityEffect, QSpacerItem, QSystemTrayIcon, QMenu,
 )
 
-from ..core import autostart, i18n, store, theme
+from ..core import autostart, credits, i18n, store, theme
 from ..core.config import Config
 from ..core.i18n import tr
 from ..core.sysmon import monitor_service
-from ..core.update import fetch_manifest, is_newer
-from .segment import SegmentControl
 from .scroll import SmoothScrollArea
 from .repo_page import GitConfigPage, HomePage, RepoPage, SourcesPage, scan_service
 from .repo_detail import RepoDetailPage
 from .env_page import EnvPage
-from .resource_grid import StatusPage, system_info
+from .resource_grid import StatusPage
+from .settings_page import SettingsPage, create_settings_pages
 from .tcp_page import TcpBlockPage
 from .toolbox_page import GithubDlPage, MsixIconPage, ToolboxPage
 from .plugins_page import PluginDetailPage, PluginsPage
-from .update_dialog import UpdateDialog
+
+# 设置分类 id → 页面栈键：每个分类是一张独立页面，「设置」侧栏项对应常规页
+SETTINGS_PAGE_KEYS = {
+    "general": "settings",
+    "personal": "settings_personal",
+    "security": "settings_security",
+    "about": "settings_about",
+    "thanks": "settings_thanks",
+}
 
 ZOOM_MS = 240        # 最大化/还原展开收起动画时长
 TITLE_BAR_H = 40       # macOS 顶栏高度（交通灯行）
@@ -589,7 +594,7 @@ class NavButton(QWidget):
 
 
 class Sidebar(QWidget):
-    """左侧导航栏：顶部红黄绿灯 + 可滚动导航区 + 底部固定的设置/关于。"""
+    """左侧导航栏：顶部红黄绿灯 + 可滚动导航区 + 底部固定的设置。"""
 
     traffic_signal = Signal(int)
     navigate_signal = Signal(str)
@@ -698,7 +703,7 @@ class Sidebar(QWidget):
 
         root.addSpacing(6)
 
-        # 底部固定区：设置、关于；上方细线由 paintEvent 画在导航区与这里之间
+        # 底部固定区：设置（关于收进设置内）；上方细线由 paintEvent 画在导航区与这里之间
         self.bottom = QWidget(self)
         self.bottom.setAttribute(Qt.WA_TranslucentBackground)
         bl = QVBoxLayout(self.bottom)
@@ -709,11 +714,6 @@ class Sidebar(QWidget):
         self.settings_btn.clicked_signal.connect(self.navigate_signal)
         self.nav_items.append(self.settings_btn)
         bl.addWidget(self.settings_btn)
-        self.about_btn = NavButton("about", tr("关于"), "info")
-        self.about_btn.set_compact()
-        self.about_btn.clicked_signal.connect(self.navigate_signal)
-        self.nav_items.append(self.about_btn)
-        bl.addWidget(self.about_btn)
         root.addWidget(self.bottom)
 
         self.nav_items[0].set_active(True)
@@ -728,7 +728,7 @@ class Sidebar(QWidget):
         labels = {"home": "工作台", "config": "配置", "sources": "仓库",
                   "repos": "推送", "sysstatus": "状态", "env": "环境",
                   "toolbox": "工具箱",
-                  "plugins": "插件", "settings": "设置", "about": "关于"}
+                  "plugins": "插件", "settings": "设置"}
         for nb in self.nav_items:
             nb.label = tr(labels[nb.key])
             nb.update()
@@ -842,805 +842,61 @@ class ContentArea(QWidget):
         p.end()
 
 
-class SettingRow(QWidget):
-    """设置行：左侧分组标题，右侧分段胶囊；只有一个选项时右侧显示取值文本"""
+class _RegionTransition(QWidget):
+    """局部过渡：只对页面中一块区域做滑出滑入，其余部分露出新页面原样。
 
-    valueChanged = Signal(str)
+    复用 AimPrint 的设置内切换动效：旧画面滑出淡出、新画面从另一侧滑入淡入，
+    左侧菜单保持静止不参与动画。
+    """
 
-    def __init__(self, title: str, parent=None):
+    finished = Signal()
+    SHIFT = 30
+    DURATION = 200
+
+    def __init__(self, region, old_shot, new_shot, dx, bg, parent=None):
         super().__init__(parent)
-        self.title = title
-        self._value_text = ""
-        self._base = (-99999, -99999, 1, 1)
-        self._hint = ""
-        self._hint_timer = QTimer(self)
-        self._hint_timer.setSingleShot(True)
-        self._hint_timer.timeout.connect(self.clear_hint)
-        self.seg = SegmentControl(self)
-        self.seg.valueChanged.connect(self.valueChanged)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._old = old_shot
+        self._new = new_shot
+        self._dx = dx
+        self._bg = bg
+        self._value = 0.0
+        self.setGeometry(QRectF(region).toRect())
+        self._anim = QVariantAnimation(self)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(2.0)
+        self._anim.setDuration(self.DURATION * 2)
+        self._anim.setEasingCurve(QEasingCurve.Type.Linear)
+        self._anim.valueChanged.connect(self._on_value)
+        self._anim.finished.connect(self.finished.emit)
 
-    def add_segment(self, key: str, label: str):
-        self.seg.add_segment(key, label)
+    def start(self):
+        self._anim.start()
 
-    def set_title(self, title: str):
-        """热切换语言时更新行标题。"""
-        self.title = title
+    def stop(self):
+        self._anim.stop()
+
+    def _on_value(self, value):
+        self._value = float(value)
         self.update()
 
-    def set_segments(self, items: list[tuple[str, str]]):
-        """热切换语言时替换右侧档位文案。"""
-        self.seg.set_segments(items)
-        self._value_text = ""
-        self.seg.setVisible(True)
-        self.seg.move(self.width() - self.seg.width() - 16,
-                      (self.height() - self.seg.height()) // 2)
-        self.update()
-
-    def set_value_text(self, text: str):
-        self._value_text = text
-        self.seg.setVisible(not text)
-        self.update()
-
-    def set_value(self, key: str, animate: bool = True):
-        self.seg.set_value(key, animate)
-
-    def show_hint(self, text: str, ms: int = 2800):
-        """在行内显示临时提示，避免弹窗打断操作。"""
-        self._hint = text
-        self.update()
-        self._hint_timer.start(ms)
-
-    def clear_hint(self):
-        self._hint = ""
-        self.update()
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self.seg.move(self.width() - self.seg.width() - 16,
-                      (self.height() - self.seg.height()) // 2)
-
-    def paintEvent(self, e):
-        # 行本身不画卡片底/描边，只画左侧标题；控件由子级胶囊负责
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        dark = is_dark(self)
-
-        cy = self.height() / 2
-        tf = QFont(self.font())
-        tf.setPointSize(11)
-        tf.setBold(True)
-        p.setFont(tf)
-        p.setPen(theme.st("title_text", dark))
-        # 为右侧胶囊留出空间，英文长标题按可用宽度省略
-        limit = self.width() - 32
-        if self.seg.isVisible() and self.seg.x() > 0:
-            limit = min(limit, self.seg.x() - 32)
-        limit = max(80, limit)
-        title = QFontMetrics(tf).elidedText(self.title, Qt.ElideRight, int(limit))
-        if self._hint:
-            # 有行内提示时标题上移，提示写在下方，右侧胶囊不受影响
-            p.drawText(QRectF(16, 8, limit, 26),
-                       Qt.AlignLeft | Qt.AlignVCenter, title)
-            hf = QFont(self.font())
-            hf.setPointSize(9)
-            p.setFont(hf)
-            p.setPen(QColor("#e5534b"))
-            txt = QFontMetrics(hf).elidedText(
-                self._hint, Qt.ElideRight,
-                max(80, self.width() - self.seg.width() - 48))
-            p.drawText(QRectF(16, 34, self.width() - 32, 20),
-                       Qt.AlignLeft | Qt.AlignVCenter, txt)
-        else:
-            p.drawText(QRectF(16, cy - 16, self.width() - 32, 32),
-                       Qt.AlignLeft | Qt.AlignVCenter, title)
-            if self._value_text:
-                p.setFont(self.seg._seg_font())
-                p.setPen(theme.st("sub_text", dark))
-                p.drawText(QRectF(16, cy - 16, self.width() - 32, 32),
-                           Qt.AlignRight | Qt.AlignVCenter, self._value_text)
-        p.end()
-
-
-def _app_icon_path() -> str:
-    """icon.ico 路径：源码运行取项目根目录，打包后取可执行文件目录。"""
-    bases = (os.path.dirname(os.path.abspath(sys.argv[0] or __file__)),
-             os.path.dirname(os.path.dirname(os.path.dirname(
-                 os.path.abspath(__file__)))))
-    for base in bases:
-        path = os.path.join(base, "icon.ico")
-        if os.path.isfile(path):
-            return path
-    return ""
-
-
-class AboutPage(ContentArea):
-    """关于页：展示应用信息、运行环境与本地配置位置。"""
-
-    _PAD = 32
-    update_checked = Signal(object, object)  # (UpdateInfo, 异常)
-
-    def __init__(self, parent=None):
-        super().__init__(tr("关于"), tr("应用信息与运行环境"))
-        self.setMouseTracking(True)
-        self._hits = []            # (键, 命中矩形)：绘制顺序即覆盖顺序
-        self._hover = ""
-        self._toast = ""
-        self._pix = None
-        self._checking = False
-        self._toast_timer = QTimer(self)
-        self._toast_timer.setSingleShot(True)
-        self._toast_timer.timeout.connect(self._clear_toast)
-        self.update_checked.connect(self._on_update_checked)
-        # 启动时读一次系统信息，避免每次重绘都查注册表
-        self._env = system_info(compact=True)
-
-    def _hit_at(self, pos) -> str:
-        for key, rect in self._hits:
-            if rect.contains(QPointF(pos)):
-                return key
-        return ""
-
-    def retranslate(self):
-        """热切换语言后刷新页标题（正文在绘制时实时翻译）。"""
-        self.set_header(tr("关于"), tr("应用信息与运行环境"))
-
-    def mouseMoveEvent(self, e):
-        key = self._hit_at(e.position())
-        if key != self._hover:
-            self._hover = key
-            self.setCursor(Qt.PointingHandCursor if key else Qt.ArrowCursor)
-            self.update()
-        super().mouseMoveEvent(e)
-
-    def leaveEvent(self, e):
-        if self._hover:
-            self._hover = ""
-            self.update()
-        super().leaveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        key = self._hit_at(e.position())
-        if key:
-            self._activate(key)
-        super().mouseReleaseEvent(e)
-
-    def _activate(self, key: str):
-        if key == "check":
-            self._start_update_check()
-        elif key == "mail":
-            QDesktopServices.openUrl(QUrl(f"mailto:{Config.APP_EMAIL}"))
-        elif key == "open_dir":
-            folder = str(store.config_path().parent)
-            if os.path.isdir(folder):
-                os.startfile(folder)
-            else:
-                self._show_toast(tr("配置文件目录尚不存在"))
-        elif key == "copy":
-            QGuiApplication.clipboard().setText(
-                f"{Config.APP_NAME} {Config.APP_VERSION}\n"
-                f"{Config.APP_AUTHOR} <{Config.APP_EMAIL}>")
-            self._show_toast(tr("已复制版本信息"))
-
-    def _start_update_check(self):
-        if self._checking:
-            return
-        self._checking = True
-        self.update()
-        threading.Thread(target=self._check_worker, daemon=True,
-                         name="nkit-update-check").start()
-
-    def _check_worker(self):
-        try:
-            info = fetch_manifest()
-        except Exception as e:
-            self.update_checked.emit(None, e)
-            return
-        self.update_checked.emit(info, None)
-
-    def _on_update_checked(self, info, error):
-        self._checking = False
-        self.update()
-        if error is not None:
-            self._show_toast(tr("检查更新失败：{err}", err=error), 4000)
-            return
-        if not is_newer(info.version, Config.APP_VERSION):
-            self._show_toast(tr("已是最新版本（{version}）",
-                                version=Config.APP_VERSION))
-            return
-        UpdateDialog(info, self.window()).exec()
-
-    def _show_toast(self, text: str, msec: int = 1800):
-        self._toast = text
-        self._toast_timer.start(msec)
-        self.update()
-
-    def _clear_toast(self):
-        self._toast = ""
-        self.update()
-
-    def paintEvent(self, _):
+    def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        dark = is_dark(self)
-        self._hits = []
-
-        p.setPen(Qt.NoPen)
-        p.setBrush(theme.st("content_bg", dark))
-        p.drawRect(self.rect())
-
-        _, left, top, w = self.header_geometry()
-        title_font = QFont(self.font())
-        title_font.setPointSize(18)
-        title_font.setBold(True)
-        p.setFont(title_font)
-        p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(left, top, w, 30), Qt.AlignVCenter | Qt.AlignLeft, self.title)
-        sub_font = QFont(self.font())
-        sub_font.setPointSize(10)
-        p.setFont(sub_font)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
-
-        radius = theme.st("panel_radius", dark)
-        panel = QRectF(left, top + 72, w, self.height() - (top + 102))
-        p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.setBrush(theme.st("panel_bg", dark))
-        p.drawRoundedRect(panel, radius, radius)
-
-        pad = self._PAD
-        x = panel.left() + pad
-        outer_w = panel.width() - 2 * pad
-        y = panel.top() + pad
-
-        # 图标 + 名称/版本
-        icon_r = QRectF(x, y, 64, 64)
-        self._draw_icon(p, icon_r, dark)
-        tx = icon_r.right() + 20
-        name_font = QFont(self.font())
-        name_font.setPointSize(19)
-        name_font.setBold(True)
-        p.setFont(name_font)
-        p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(tx, y + 4, panel.right() - pad - tx, 32),
-                   Qt.AlignLeft | Qt.AlignVCenter, Config.APP_NAME)
-        info_font = QFont(self.font())
-        info_font.setPointSize(10)
-        p.setFont(info_font)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(tx, y + 38, panel.right() - pad - tx, 22),
-                   Qt.AlignLeft | Qt.AlignVCenter,
-                   tr("版本 {version}", version=Config.APP_VERSION))
-
-        # 描述
-        dy = icon_r.bottom() + 22
-        p.setFont(info_font)
-        fm_info = QFontMetrics(info_font)
-        p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(x, dy, outer_w, 22), Qt.AlignLeft | Qt.AlignVCenter,
-                   fm_info.elidedText(
-                       tr("开发者辅助管理工具，把日常开发事务集中到一处。"),
-                       Qt.ElideRight, int(outer_w)))
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(x, dy + 22, outer_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                   fm_info.elidedText(
-                       tr("所有操作均在本机执行，不收集使用数据，支持后台常驻与资源监控。"),
-                       Qt.ElideRight, int(outer_w)))
-
-        # 分隔线
-        sep_y = dy + 22 + 20 + 18
-        p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.drawLine(QPointF(x, sep_y), QPointF(panel.right() - pad, sep_y))
-
-        # 信息两列
-        col_w = outer_w / 2
-        rows = [
-            ((tr("作者"), Config.APP_AUTHOR, ""),
-             (tr("开源协议"), "GNU GPL-3.0", "")),
-            ((tr("邮箱"), Config.APP_EMAIL, "mail"),
-             (tr("运行环境"), self._env, "")),
-        ]
-        fy = sep_y + 16
-        for row in rows:
-            self._draw_field(p, x, fy, col_w, *row[0], dark)
-            self._draw_field(p, x + col_w, fy, col_w, *row[1], dark)
-            fy += 30
-        self._draw_field(p, x, fy, outer_w, tr("配置文件"), str(store.config_path()),
-                         "open_dir", dark)
-
-        # 按钮贴近底部提示，避免大窗口下与信息区之间留出突兀空白；
-        # 英文文案更宽，一行放不下时自动折成两行
-        fm = QFontMetrics(info_font)
-        items = [("check", tr("检查更新中…") if self._checking else tr("检查更新")),
-                 ("mail", tr("发送反馈")), ("open_dir", tr("打开配置目录")),
-                 ("copy", tr("复制版本信息"))]
-        widths = [fm.horizontalAdvance(t) + 34 for _, t in items]
-        if sum(widths) + 10 * (len(items) - 1) <= outer_w:
-            groups = [list(zip(items, widths))]
+        p.fillRect(self.rect(), self._bg)
+        value = self._value
+        dx = self._dx
+        if value <= 1.0:
+            t = 1.0 - (1.0 - value) ** 3
+            p.setOpacity(1.0 - t)
+            p.drawPixmap(QPointF(dx * self.SHIFT * t, 0.0), self._old)
         else:
-            groups = [list(zip(items[:2], widths[:2])),
-                      list(zip(items[2:], widths[2:]))]
-        btn_y = panel.bottom() - 40 - 20 - 12 - 42 * len(groups)
-        for group in groups:
-            bx = x
-            for (key, text), bw in group:
-                self._draw_button(p, QRectF(bx, btn_y, bw, 32), text, key, dark,
-                                  primary=(key == "check"))
-                bx += bw + 10
-            btn_y += 42
-
-        # 底部说明或临时提示
-        hint_font = QFont(self.font())
-        hint_font.setPointSize(9)
-        p.setFont(hint_font)
-        if self._toast:
-            p.setPen(theme.st("accent", dark))
-            hint = self._toast
-        else:
-            p.setPen(theme.st("placeholder", dark))
-            hint = tr("点击邮箱可发送反馈，点击配置文件路径可打开所在目录")
-        hint = QFontMetrics(hint_font).elidedText(hint, Qt.ElideRight, int(outer_w))
-        p.drawText(QRectF(x, panel.bottom() - 40, outer_w, 20),
-                   Qt.AlignLeft | Qt.AlignVCenter, hint)
+            t = 1.0 - (1.0 - (value - 1.0)) ** 3
+            p.setOpacity(t)
+            p.drawPixmap(QPointF(-dx * self.SHIFT * (1.0 - t), 0.0), self._new)
         p.end()
-
-    def _draw_icon(self, p: QPainter, r: QRectF, dark: bool):
-        pm = self._icon_pixmap()
-        if pm is not None and not pm.isNull():
-            p.drawPixmap(r, pm, QRectF(pm.rect()))
-            return
-        # 取不到图标时用主题色方块 + 首字母兜底
-        p.setPen(Qt.NoPen)
-        p.setBrush(theme.st("accent", dark))
-        p.drawRoundedRect(r, 14, 14)
-        f = QFont(self.font())
-        f.setPointSize(26)
-        f.setBold(True)
-        p.setFont(f)
-        p.setPen(QColor("#ffffff"))
-        p.drawText(r, Qt.AlignCenter, Config.APP_NAME[:1])
-
-    def _icon_pixmap(self):
-        if self._pix is None:
-            path = _app_icon_path()
-            if path:
-                self._pix = QIcon(path).pixmap(144, 144)
-        return self._pix
-
-    def _draw_field(self, p: QPainter, x: float, y: float, w: float,
-                    label: str, value: str, key: str, dark: bool):
-        """画一行「标签 + 值」；key 非空时该值为可点击链接。"""
-        font = QFont(self.font())
-        font.setPointSize(10)
-        p.setFont(font)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(x, y, 72, 24), Qt.AlignLeft | Qt.AlignVCenter, label)
-
-        value_font = QFont(font)
-        value_font.setBold(bool(key))
-        p.setFont(value_font)
-        fm = QFontMetrics(value_font)
-        vw = max(40.0, w - 72)
-        text = fm.elidedText(value, Qt.ElideRight, int(vw))
-        accent = theme.st("accent", dark)
-        hover = bool(key) and self._hover == key
-        if key:
-            p.setPen(QColor(accent).lighter(118) if hover else accent)
-        else:
-            p.setPen(theme.st("title_text", dark))
-        vr = QRectF(x + 72, y, vw, 24)
-        p.drawText(vr, Qt.AlignLeft | Qt.AlignVCenter, text)
-        if key:
-            tw = min(vw, fm.horizontalAdvance(text) + 4)
-            self._hits.append((key, QRectF(vr.left(), vr.top(), tw, vr.height())))
-            if hover:
-                p.setPen(QPen(p.pen().color(), 1))
-                p.drawLine(QPointF(vr.left(), vr.top() + 20),
-                           QPointF(vr.left() + tw - 4, vr.top() + 20))
-
-    def _draw_button(self, p: QPainter, r: QRectF, text: str, key: str, dark: bool,
-                     primary: bool = False):
-        accent = theme.st("accent", dark)
-        hover = self._hover == key
-        if primary:
-            p.setBrush(accent.lighter(112) if hover else accent)
-            p.setPen(Qt.NoPen)
-        elif hover:
-            p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 36))
-            p.setPen(QPen(accent, 1))
-        else:
-            p.setBrush(QColor(255, 255, 255, 150) if not dark
-                       else QColor(255, 255, 255, 16))
-            p.setPen(QPen(theme.st("panel_border", dark), 1))
-        p.drawRoundedRect(r, 8, 8)
-        f = QFont(self.font())
-        f.setPointSize(10)
-        p.setFont(f)
-        if primary:
-            p.setPen(QColor("#ffffff"))
-        else:
-            p.setPen(QColor(accent).lighter(115) if hover else theme.st("title_text", dark))
-        p.drawText(r, Qt.AlignCenter, text)
-        self._hits.append((key, r))
-
-
-class CategoryList(QWidget):
-    """设置分类子菜单：左侧竖直胶囊列表，支持选中高亮与悬停，点击切换分类。"""
-
-    picked = Signal(int)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.items = []
-        self._active = 0
-        self._hover = -1
-        self.setMouseTracking(True)
-        self.setCursor(Qt.PointingHandCursor)
-
-    def set_items(self, titles):
-        self.items = list(titles)
-        self._active = min(self._active, len(self.items) - 1)
-        self._hover = -1
-        self.update()
-
-    def set_active(self, idx):
-        if idx is not None and idx != self._active:
-            self._active = idx
-            self.update()
-
-    # 每个选项高度/间距，与 paint 保持一致
-    ITEM_H, GAP, START = 38, 6, 4
-
-    def _index_at(self, p):
-        if not self.items:
-            return -1
-        rel = p.y() - self.START
-        if rel < 0:
-            return -1
-        step = self.ITEM_H + self.GAP
-        idx = rel // step
-        return idx if idx < len(self.items) else -1
-
-    def _item_rect(self, i):
-        y = self.START + i * (self.ITEM_H + self.GAP)
-        return QRectF(self.START, y, self.width() - 2 * self.START, self.ITEM_H)
-
-    def paintEvent(self, _):
-        if not self.items:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        dark = is_dark(self)
-        accent = theme.st("accent", dark)
-        f = QFont(self.font()); f.setPointSize(10); f.setWeight(QFont.Weight.DemiBold)
-        p.setFont(f)
-        for i, t in enumerate(self.items):
-            r = self._item_rect(i)
-            if i == self._active:
-                sel = QColor(accent.red(), accent.green(), accent.blue(), 42)
-                p.setPen(Qt.NoPen)
-                p.setBrush(sel)
-                p.drawRoundedRect(r, 8, 8)
-                p.setPen(accent)
-            elif i == self._hover:
-                p.setPen(Qt.NoPen)
-                p.setBrush(theme.st("nav_hover", dark))
-                p.drawRoundedRect(r, 8, 8)
-                p.setPen(theme.st("title_text", dark))
-            else:
-                p.setPen(theme.st("sub_text", dark))
-            text = QFontMetrics(f).elidedText(t, Qt.ElideRight, int(r.width()) - 10)
-            p.drawText(r, Qt.AlignCenter, text)
-        p.end()
-
-    def mousePressEvent(self, e):
-        idx = self._index_at(e.position().toPoint())
-        if idx >= 0:
-            self.picked.emit(idx)
-        super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        h = self._index_at(e.position().toPoint())
-        if h != self._hover:
-            self._hover = h
-            self.update()
-
-    def leaveEvent(self, e):
-        if self._hover != -1:
-            self._hover = -1
-            self.update()
-        super().leaveEvent(e)
-
-
-class _RightArea(QWidget):
-    """右侧设置区：承载当前分类的选项卡，并绘制分组标题。
-
-    作为整体容器做分类切换时的淡出/淡入过渡；自身透明，露出页面底色。
-    """
-
-    def __init__(self, page):
-        super().__init__(page)
-        self.page = page
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setMouseTracking(True)
-
-    # 分组标题画在 SettingRow 卡片里，容器本身只负责承载与滚动
-
-
-class SettingsPage(ContentArea):
-    """设置页：两级结构 = 分类(Category) → 分组(Section) → 选项(Option)。
-
-    左侧为分类子菜单（CategoryList），右侧展示当前分类下的分组与选项卡。
-    全部分类/分组/选项通过数据注册按序构建：
-      add_category → add_section → add_option
-    菜单顺序即注册顺序，因此要在「个性化」之前插入「常规」，只需先注册常规。
-    内容超高时右侧区域鼠标滚轮滚动，左侧菜单与页头保持固定。
-    """
-
-    option_picked = Signal(str, str)      # (分组id, 选项key)，分发层只需关心分组
-    CARD_H = 68
-    MENU_W = 96                           # 左侧分类菜单宽度
-
-    def __init__(self, parent=None):
-        super().__init__(tr("设置"), tr("个性化外观与行为"))
-        # [cid, title, sections]；sections=[sid, 标题, [(key,label)], 行控件]
-        self.categories = []
-        self._active = 0
-        self._content_top = 0
-        self._content_w = 0
-        self._content_h = 0
-        self._scroll = 0
-        self._cat_anim = None                 # 分类切换过渡动画
-        # 分类子菜单控件 + 右侧内容容器（作为整体做切换过渡）
-        self._menu = CategoryList(self)
-        self._menu.picked.connect(self._switch_category)
-        self._right = _RightArea(self)
-        # 注册内置设置（顺序即侧菜单顺序：常规在前，个性化在后）
-        self._register_builtin()
-        self._refresh_menu()
-        self._preselect()
-
-    def add_category(self, cid: str, title: str):
-        self.categories.append([cid, title, []])
-        self._refresh_menu()
-
-    def add_section(self, cid: str, section_id: str, title: str):
-        for cat in self.categories:
-            if cat[0] == cid:
-                row = SettingRow(tr(title), self._right)
-                row.valueChanged.connect(
-                    lambda k, sid=section_id: self.option_picked.emit(sid, k))
-                cat[2].append([section_id, title, [], row])
-                return
-
-    def add_option(self, cid: str, section_id: str, key: str, label: str):
-        for cat in self.categories:
-            if cat[0] != cid:
-                continue
-            for sec in cat[2]:
-                if sec[0] == section_id:
-                    sec[2].append((key, label))
-                    sec[3].add_segment(key, tr(label))
-                    return
-
-    def _register_builtin(self):
-        # 「常规」注册在「个性化」之前，故侧菜单排在前面
-        self.add_category("general", "常规")
-        self.add_section("general", "about", "通用")
-        self.add_option("general", "about", "version", "应用 · {name}")
-        self.add_section("general", "language", "显示语言")
-        # 「跟随系统」放在最左：默认档位对应滑块起始位置
-        for key, label in ((i18n.LANG_SYSTEM, "跟随系统"),
-                           (i18n.LANG_ZH, "简体中文"),
-                           (i18n.LANG_EN, "English")):
-            self.add_option("general", "language", key, label)
-        # 退出时行为：点关闭键是退出程序还是缩到托盘（压制不受影响）
-        self.add_section("general", "exit", "退出时行为")
-        self.add_option("general", "exit", "quit", "退出程序")
-        self.add_option("general", "exit", "tray", "缩到托盘")
-        # 开机自启：以计划任务方式在登录时启动，实际状态以计划任务为准
-        self.add_section("general", "autostart", "开机自启")
-        self.add_option("general", "autostart", "off", "关闭")
-        self.add_option("general", "autostart", "on", "开启")
-
-        self.add_category("personal", "个性化")
-        self.add_section("personal", "style", "界面风格")
-        for key in theme.STYLE_KEYS:
-            self.add_option("personal", "style", key, theme.STYLE_LABEL[key])
-        self.add_section("personal", "theme", "深浅色模式")
-        for key in theme.THEMES:
-            self.add_option("personal", "theme", key, theme.THEME_LABEL[key])
-
-        self.add_category("security", "安全")
-        self.add_section("security", "sensitive", "敏感操作二次校验（Beta）")
-        self.add_option("security", "sensitive", "off", "关闭")
-        self.add_option("security", "sensitive", "on", "开启")
-
-    def _refresh_menu(self):
-        self._menu.set_items([tr(c[1]) for c in self.categories])
-
-    def retranslate(self):
-        """热切换语言后重建设置页文案并重新布局。"""
-        self.set_header(tr("设置"), tr("个性化外观与行为"))
-        self._refresh_menu()
-        for cat in self.categories:
-            for sid, title, items, row in cat[2]:
-                row.set_title(tr(title))
-                if len(items) > 1:
-                    row.set_segments([(k, tr(label)) for k, label in items])
-        self._layout_right()
-
-    def _preselect(self):
-        for cat in self.categories:
-            for sid, _, items, row in cat[2]:
-                if sid == "style":
-                    self.select(sid, theme.style_name(), animate=False)
-                elif sid == "theme":
-                    self.select(sid, theme.theme_mode_name(), animate=False)
-                elif sid == "sensitive":
-                    self.select(sid, "on" if store.sensitive_verify_required() else "off",
-                                animate=False)
-                elif sid == "language":
-                    self.select(sid, i18n.mode(), animate=False)
-                elif sid == "exit":
-                    self.select(sid, store.get("exit_behavior", "quit"), animate=False)
-                elif sid == "autostart":
-                    self.select(sid, "on" if autostart.is_enabled() else "off",
-                                animate=False)
-        # 初始选中首个包含分组内容的分类
-        self._active = next((i for i, c in enumerate(self.categories) if c[2]), 0)
-        self._menu.set_active(self._active)
-
-    def _switch_category(self, idx):
-        self._active = idx
-        self._menu.set_active(idx)
-        self._scroll = 0
-        self._measure()
-        self._apply_scroll()
-
-    def select(self, section_id: str, key: str, animate: bool = True):
-        for cat in self.categories:
-            for sid, _, items, row in cat[2]:
-                if sid == section_id:
-                    row.set_value(key, animate)
-
-    def show_hint(self, section_id: str, text: str):
-        """在指定设置行的行内显示临时提示（用于验证失败等反馈）。"""
-        for cat in self.categories:
-            for sid, _, items, row in cat[2]:
-                if sid == section_id:
-                    row.show_hint(text)
-
-    def _measure(self):
-        gap = 16
-        y = 0
-        for sid, sec_title, items, row in self.categories[self._active][2]:
-            if not items:
-                row.setVisible(False)
-                continue
-            # 单选项的分组（如版本信息）不显示胶囊，右侧直接显示取值
-            if len(items) == 1:
-                key, label = items[0]
-                if key == "version":
-                    row.set_value_text(tr("应用 · {name}", name=Config.APP_NAME))
-                else:
-                    row.set_value_text(tr(label))
-            else:
-                row.set_value_text("")
-            row._base = (0, y, self._content_w, self.CARD_H)
-            y += self.CARD_H + gap
-        self._content_h = max(0, y - gap)
-
-    def _layout_right(self):
-        """左侧菜单 + 右侧容器几何，并重排当前分类内容。"""
-        _, x0, top, _ = self.header_geometry()
-        # 与概览等 ContentArea 页面内容面板顶部(top+72)保持同一高度，全局布局统一
-        self._content_top = top + 72
-        self._content_w = self.width() - 2 * x0 - self.MENU_W - 24
-        self._menu.setGeometry(x0, self._content_top, self.MENU_W,
-                               self.height() - self._content_top)
-        self._right.setGeometry(x0 + self.MENU_W + 24, self._content_top,
-                                self._content_w, self.height() - self._content_top)
-        self._measure()
-        self._clamp_scroll()
-        self._apply_scroll()
-
-    def _clamp_scroll(self):
-        view_h = self._right.height()
-        self._scroll = max(0, min(self._scroll, self._content_h - view_h))
-
-    def _apply_scroll(self):
-        """按激活分类定位设置行；其余分类的行隐藏，避免不同分类间互串重叠。"""
-        for i, cat in enumerate(self.categories):
-            for _, _, items, row in cat[2]:
-                active = i == self._active and items
-                if not active:
-                    row.setVisible(False)
-                    continue
-                x, y, w, h = row._base
-                row.setGeometry(x, y - self._scroll, w, h)
-                row.setVisible(True)
-        self._right.update()
-
-    def wheelEvent(self, e):
-        if self._content_h > self._right.height():
-            delta = e.angleDelta().y()
-            self._scroll -= delta // 8
-            self._clamp_scroll()
-            self._apply_scroll()
-            e.accept()
-        else:
-            super().wheelEvent(e)
-
-    def _switch_category(self, idx):
-        """分类切换：对右侧容器做一次淡出+淡入过渡。"""
-        if idx < 0 or idx >= len(self.categories) or idx == self._active:
-            return
-        if self._cat_anim is not None:
-            self._cat_anim.stop()
-            self._cat_anim = None
-        right = self._right
-        eff = QGraphicsOpacityEffect(right)
-        right.setGraphicsEffect(eff)
-
-        def _finish_anim(a):
-            if right.graphicsEffect() is eff:
-                right.setGraphicsEffect(None)
-            if self._cat_anim is a:
-                self._cat_anim = None
-
-        def _do_switch():
-            self._active = idx
-            self._menu.set_active(idx)
-            self._scroll = 0
-            self._layout_right()
-            eff.setOpacity(0.0)
-            a2 = QVariantAnimation(right)
-            a2.setDuration(130)
-            a2.setStartValue(0.0)
-            a2.setEndValue(1.0)
-            a2.setEasingCurve(QEasingCurve.OutCubic)
-            a2.valueChanged.connect(lambda v: eff.setOpacity(float(v)))
-            a2.finished.connect(lambda: _finish_anim(a2))
-            a2.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
-            self._cat_anim = a2
-
-        a1 = QVariantAnimation(right)
-        a1.setDuration(110)
-        a1.setStartValue(1.0)
-        a1.setEndValue(0.0)
-        a1.setEasingCurve(QEasingCurve.OutCubic)
-        a1.valueChanged.connect(lambda v: eff.setOpacity(float(v)) )
-        a1.finished.connect(lambda: (eff.setOpacity(0.0), _do_switch()))
-        a1.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
-        self._cat_anim = a1
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        dark = is_dark(self)
-
-        p.setPen(Qt.NoPen)
-        p.setBrush(theme.st("content_bg", dark))
-        p.drawRect(self.rect())
-
-        title_font = QFont(self.font()); title_font.setPointSize(18); title_font.setBold(True)
-        sub_font = QFont(self.font()); sub_font.setPointSize(10)
-
-        _, left, top, w = self.header_geometry()
-        p.setFont(title_font)
-        p.setPen(theme.st("title_text", dark))
-        p.drawText(QRectF(left, top, w, 30), Qt.AlignVCenter | Qt.AlignLeft,
-                   QFontMetrics(title_font).elidedText(self.title, Qt.ElideRight, int(w)))
-        p.setFont(sub_font)
-        p.setPen(theme.st("sub_text", dark))
-        p.drawText(QRectF(left, top + 34, w, 22), Qt.AlignVCenter | Qt.AlignLeft,
-                   QFontMetrics(sub_font).elidedText(self.subtitle, Qt.ElideRight, int(w)))
-        p.end()
-
-    def resizeEvent(self, e):
-        self._layout_right()
-        super().resizeEvent(e)
 
 
 class PageStack(QStackedWidget):
@@ -1684,13 +940,13 @@ class AppWindow(QWidget):
         self.pages = {}
         root.addWidget(self.stack, 1)
 
-        # 注册内容页（设置页使用专门的交互页面，关于页使用独立信息页）
+        # 注册内容页
         self.settings_page = None
+        self.settings_views = {}       # 设置分类 id → 分类页（AimPrint 式：每个分类一张页面）
         self.repo_page = None
         self.sources_page = None
         self.config_page = None
         self.home_page = None
-        self.about_page = None
         self.status_page = None
         self.env_page = None
         self.tcp_page = None
@@ -1702,12 +958,21 @@ class AppWindow(QWidget):
         self._sensitive_busy = False   # 关闭二次校验的验证进行中，防止重复触发
         for item in self.sidebar.nav_items:
             if item.key == "settings":
-                p = SettingsPage()
-                self.settings_page = p
-                p.option_picked.connect(self._on_settings_option)
-            elif item.key == "about":
-                p = AboutPage()
-                self.about_page = p
+                self.settings_views = create_settings_pages()
+                for cid, view in self.settings_views.items():
+                    view.section_requested.connect(self._open_settings_section)
+                    view.option_picked.connect(self._on_settings_option)
+                    self.add_page(SETTINGS_PAGE_KEYS[cid], view)
+                self.settings_page = self.settings_views["general"]
+                # 致谢页：后台拉取名单与头像，完成后刷新页面
+                self._credits_service = credits.credits_service()
+                thanks_view = self.settings_views.get("thanks")
+                if thanks_view is not None:
+                    self._credits_service.loaded.connect(
+                        thanks_view.set_collaborators)
+                    self._credits_service.avatars.connect(
+                        thanks_view.refresh_avatars)
+                continue
             elif item.key == "home":
                 p = HomePage()
                 self.home_page = p
@@ -1786,6 +1051,7 @@ class AppWindow(QWidget):
         self._zoom_anim = None
         self._switch_anim = None
         self._switch_widgets = None
+        self._region_overlay = None
         self._exit_to_tray = store.get("exit_behavior", "quit") == "tray"
         self._tray = None
         self._tray_hinted = False
@@ -1892,7 +1158,32 @@ class AppWindow(QWidget):
             item.set_active(item.key == "plugins")
         self._show_page("plugins_detail")
 
-    def _show_page(self, key: str, back: bool = False):
+    def _open_settings_section(self, cid: str):
+        """从设置左栏进入某个分类：切到对应分类页，只对右侧内容区做局部过渡。
+
+        与 AimPrint 的 set_page(page, region=...) 一致：每个分类是一张独立页面，
+        左栏保持静止，右侧内容区整体滑出/滑入；侧栏高亮始终留在「设置」。
+        """
+        key = SETTINGS_PAGE_KEYS.get(cid)
+        view = self.settings_views.get(cid)
+        if key is None or view is None:
+            return
+        for item in self.sidebar.nav_items:
+            item.set_active(item.key == "settings")
+        if cid == "thanks":
+            # 只在进入致谢页时才拉取贡献者名单与头像
+            credits.start_fetch()
+        self._show_page(key, region=view.content_rect)
+
+    def _settings_select(self, section_id: str, key: str, animate: bool = True):
+        for view in self.settings_views.values():
+            view.select(section_id, key, animate)
+
+    def _settings_hint(self, section_id: str, text: str):
+        for view in self.settings_views.values():
+            view.show_hint(section_id, text)
+
+    def _show_page(self, key: str, back: bool = False, region=None):
         if key not in self.pages or self.stack.currentWidget() is self.pages[key]:
             return
         # 防抖：上一轮过渡仍在播放时（并非因中途停止而残留透明效果/位移），
@@ -1901,9 +1192,14 @@ class AppWindow(QWidget):
             self._switch_anim.stop()
             self._switch_anim = None
             self._reset_switch_widgets()
+        if self._region_overlay is not None:
+            self._drop_region_overlay(self._region_overlay)
 
         old = self.stack.currentWidget()
         new = self.pages[key]
+        if region is not None:
+            self._switch_region(old, new, region)
+            return
         self._switch_widgets = [old, new]
         SHIFT = 30          # 滑移距离(px)，对齐 github.io 的温和幅度
         MS = 200            # 单段动画时长
@@ -1960,6 +1256,42 @@ class AppWindow(QWidget):
         a1.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
         self._switch_anim = a1
 
+    def _switch_region(self, current: QWidget, widget: QWidget, region):
+        """局部过渡（AimPrint 同款）：只对 region 区域滑出滑入，其余部分直接换新页面。"""
+        size = self.stack.size()
+        if widget.size() != size:
+            widget.resize(size)
+        if current.size() != size:
+            current.resize(size)
+        # region 可调用对象依赖页面自身尺寸，必须在 resize 之后再取，
+        # 否则新页仍停留在默认 640×480，过渡只盖住左上角一小块、底部被割裂。
+        if callable(region):
+            region = region()
+        region = QRectF(region)
+        if region.width() <= 0 or region.height() <= 0 or not self.isVisible():
+            self.stack.setCurrentWidget(widget)
+            return
+        rect = region.toRect()
+        old_shot = current.grab(rect)
+        self.stack.setCurrentWidget(widget)
+        widget.resize(size)
+        new_shot = widget.grab(rect)
+        overlay = _RegionTransition(
+            region, old_shot, new_shot, -1,
+            theme.st("content_bg", is_dark(self.stack)), self.stack)
+        overlay.finished.connect(lambda ov=overlay: self._drop_region_overlay(ov))
+        self._region_overlay = overlay
+        overlay.show()
+        overlay.raise_()
+        overlay.start()
+
+    def _drop_region_overlay(self, overlay):
+        if self._region_overlay is overlay:
+            self._region_overlay = None
+        overlay.stop()
+        overlay.hide()
+        overlay.deleteLater()
+
     def set_style(self, key: str):
         # 状态与校验由 theme 模块负责，这里只执行 UI 层刷新
         if not theme.set_style(key):
@@ -2000,7 +1332,7 @@ class AppWindow(QWidget):
             self.env_page.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
-        self.settings_page.select("style", key)
+        self._settings_select("style", key)
 
     def _on_settings_option(self, sid: str, key: str):
         # 外观偏好即时写回配置文件（键名与 theme 模块的模式名一致）
@@ -2015,7 +1347,7 @@ class AppWindow(QWidget):
                 return
             if key == "on":
                 store.set_value("sensitive_verify", True)
-                self.settings_page.select("sensitive", "on")
+                self._settings_select("sensitive", "on")
             else:
                 self._disable_sensitive_guard()
         elif sid == "language":
@@ -2023,12 +1355,12 @@ class AppWindow(QWidget):
         elif sid == "exit":
             store.set_value("exit_behavior", key)
             self._exit_to_tray = key == "tray"
-            self.settings_page.select("exit", key)
+            self._settings_select("exit", key)
         elif sid == "autostart":
             if self._autostart_worker is not None and self._autostart_worker.isRunning():
                 return
             # 先把胶囊滑到点击档位；UAC 与 schtasks 交给后台线程，避免界面卡顿
-            self.settings_page.select("autostart", key)
+            self._settings_select("autostart", key)
             worker = autostart.SetEnabledWorker(key == "on")
             self._autostart_worker = worker
             worker.done.connect(self._on_autostart_done)
@@ -2037,9 +1369,9 @@ class AppWindow(QWidget):
 
     def _on_autostart_done(self, ok: bool, actual_on: bool):
         """后台开关完成：按实际状态回写档位，失败时滑回并给行内提示。"""
-        self.settings_page.select("autostart", "on" if actual_on else "off")
+        self._settings_select("autostart", "on" if actual_on else "off")
         if not ok:
-            self.settings_page.show_hint(
+            self._settings_hint(
                 "autostart", tr("开机自启设置失败，请检查计划任务。"))
 
     def _on_autostart_finished(self):
@@ -2052,10 +1384,9 @@ class AppWindow(QWidget):
 
     def _retranslate(self):
         self.sidebar.retranslate()
-        self.settings_page.retranslate()
-        self.settings_page.select("language", i18n.mode())
-        if self.about_page is not None:
-            self.about_page.retranslate()
+        for view in self.settings_views.values():
+            view.retranslate()
+        self._settings_select("language", i18n.mode())
         if self.home_page is not None:
             self.home_page.retranslate()
         if self.status_page is not None:
@@ -2096,11 +1427,11 @@ class AppWindow(QWidget):
         def done(result):
             self._sensitive_busy = False
             if not result.ok:
-                self.settings_page.show_hint(
+                self._settings_hint(
                     "sensitive", tr("{msg}，保护保持开启", msg=result.message))
                 return
             store.set_value("sensitive_verify", False)
-            self.settings_page.select("sensitive", "off")
+            self._settings_select("sensitive", "off")
 
         self.repo_page.confirm(tr("Nkit：关闭敏感操作二次校验需要验证身份"), done)
 
@@ -2133,7 +1464,7 @@ class AppWindow(QWidget):
             self.env_page.apply_style()
         for b in self.sidebar.header.findChildren(TrafficLightButton):
             b.update()
-        self.settings_page.select("theme", key)
+        self._settings_select("theme", key)
 
     def changeEvent(self, e):
         # 窗口失焦/回焦时同步红绿灯亮灰状态（macOS 行为）

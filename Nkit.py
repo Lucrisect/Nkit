@@ -1,3 +1,9 @@
+"""
+Nkit 入口
+启动主窗口，处理单实例、托盘、图标与提权助手模式。
+Copyright (c) 2026 Lucrisect.
+Licensed under the GNU General Public License v3.0.
+"""
 import ctypes
 import os
 import struct

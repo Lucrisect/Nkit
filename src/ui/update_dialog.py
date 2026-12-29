@@ -1,7 +1,7 @@
 """
 更新对话框
 展示新版本与更新日志，下载安装包并在完成后启动安装程序。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 import subprocess

@@ -1,7 +1,7 @@
 """
 TCP 压制核心
 识别热点网卡、解析 ARP 邻居表，并把压制动作交给管理员助手执行。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

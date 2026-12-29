@@ -1,7 +1,7 @@
 """
 仓库详情页
 配置远程仓库、选择批量推送目标，并执行推送 / 抓取 / 拉取。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

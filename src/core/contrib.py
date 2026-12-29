@@ -5,7 +5,7 @@
 只读本地 git（`log --all`），不发网络请求；结果按仓库落盘缓存，refs 没变
 就复用，避免每次回到工作台都重走一遍历史。日期按提交自带的时区偏移归格，
 和 GitHub 的算法一致——用 UTC 取日会让跨零点的提交错一天。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

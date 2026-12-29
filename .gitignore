@@ -9,7 +9,3 @@ dist/
 test/
 data/
 environment/
-
-*.exe
-*.sh
-*.json

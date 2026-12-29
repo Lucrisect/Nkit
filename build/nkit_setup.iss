@@ -1,8 +1,17 @@
+; Nkit 安装程序（Inno Setup）
+; 先运行 build.bat 生成 build\dist\Nkit.dist，再运行 build_setup.bat 编译本脚本。
+; 版本号与署名由 build_setup.bat 从 src\core\config.py 读取后通过 /D 传入。
+
 #define MyAppName "Nkit"
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0.0"
 #endif
-#define MyAppPublisher "Lisselde_E"
+#ifndef MyAppPublisher
+  #define MyAppPublisher "Lucrisect"
+#endif
+#ifndef MyAppCopyright
+  #define MyAppCopyright "Copyright (c) 2026 Lucrisect"
+#endif
 #define MyAppExeName "Nkit.exe"
 #ifndef MyAppSrcDir
   #define MyAppSrcDir "dist\Nkit.dist"
@@ -27,6 +36,8 @@ AppPublisher={#MyAppPublisher}
 VersionInfoVersion={#MyAppVersion}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoProductName={#MyAppName}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoCopyright={#MyAppCopyright}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoOriginalFilename=Nkit_Setup.exe
 DefaultDirName={autopf}\Nkit
@@ -68,6 +79,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#MyAppSrcDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

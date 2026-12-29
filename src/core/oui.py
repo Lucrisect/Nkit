@@ -1,7 +1,7 @@
 """
 MAC 厂商识别
 内置精简 OUI(MA-L) 前缀表（源 IEEE OUI 数据），随机 MAC 与未收录前缀均返回 None。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

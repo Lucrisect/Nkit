@@ -3,7 +3,7 @@
 
 原先长在 TCP 页里，仓库页与插件页也要同一款按钮，抽出来避免跨页循环导入。
 
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

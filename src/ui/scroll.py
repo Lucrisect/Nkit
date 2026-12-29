@@ -8,7 +8,7 @@
 - OverlayScrollBar：浮在右侧不占宽度，半透明中性色，滚动时淡入、静止后淡出；
 - SmoothScrollArea：滚轮走缓动动画，连续滚动会把目标值累加，手感接近 macOS。
 
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

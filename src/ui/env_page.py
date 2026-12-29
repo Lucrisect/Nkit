@@ -1,7 +1,7 @@
 """
 环境页
 包管理器的全局配置：目前为 pip 镜像源，选中即写盘生效。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

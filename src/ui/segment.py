@@ -1,7 +1,7 @@
 """
 分段胶囊控件
 档位等分、焦点气泡滑动切换；设置页与环境页共用。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

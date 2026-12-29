@@ -11,7 +11,7 @@ CPU / 内存 / 显卡的型号与规格。这些值开机后不变，取一次�
 后两项要起子进程，所以整体放在后台线程里做；取不到的项留空，
 界面上就不显示那一段，不用占位符凑数。
 
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

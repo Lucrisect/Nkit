@@ -1,7 +1,7 @@
 """
 资源指标网格
 三列指标卡、悬浮读数与大头针固定，工作台与状态页共用。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

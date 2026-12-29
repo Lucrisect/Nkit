@@ -1,7 +1,7 @@
 """
 MSIX 图标生成
 按微软商店打包规范把一张 PNG 生成 40 张不同尺寸与边框规格的图标。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

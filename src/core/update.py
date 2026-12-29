@@ -1,7 +1,7 @@
 """
 在线更新模块
 拉取版本清单、下载并校验安装包，供关于页的手动检查更新使用。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 
 清单格式（GitHub Pages 纯文本；第一行必须是版本号）：

@@ -1,7 +1,7 @@
 """
 界面文案国际化
 中文原文为键，支持中英文热切换。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 
@@ -291,6 +291,18 @@ _EN: dict[str, str] = {
     "远端有新的提交，请先拉取": "The remote has new commits. Pull first.",
     "没有推送权限，请检查凭据": "No push permission. Check your credentials.",
 
+    # ---- 设置分类副标题 ----
+    "语言、退出与开机自启": "Language, exit and autostart",
+    "界面风格与深浅色模式": "Interface style and colour mode",
+    "敏感操作二次校验": "Verification for sensitive actions",
+
+    # ---- 致谢 ----
+    "致谢": "Acknowledgements",
+    "开发者 · 合作者 · 赞助者": "Developers · Collaborators · Sponsors",
+    "开发者": "Developers",
+    "合作者": "Collaborators",
+    "赞助者": "Sponsors",
+
     # ---- 关于 ----
     "应用信息与运行环境": "Application information and runtime",
     "版本 {version}": "Version {version}",
@@ -303,14 +315,8 @@ _EN: dict[str, str] = {
     "开源协议": "License",
     "运行环境": "Runtime",
     "Windows 10 / 11 · 64 位": "Windows 10 / 11 · 64-bit",
-    "配置文件": "Config file",
-    "点击邮箱可发送反馈，点击配置文件路径可打开所在目录":
-        "Click the email to send feedback; click the config path to open its folder",
-    "发送反馈": "Send feedback",
-    "打开配置目录": "Open config folder",
-    "复制版本信息": "Copy version info",
-    "已复制版本信息": "Version info copied",
-    "配置文件目录尚不存在": "Config folder does not exist yet",
+    "打开链接": "Open link",
+    "点击打开链接可前往项目仓库": "Click Open link to visit the project repository",
     "检查更新": "Check for updates",
     "检查更新中…": "Checking for updates…",
     "已是最新版本（{version}）": "You're up to date ({version})",

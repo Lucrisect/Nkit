@@ -1,7 +1,7 @@
 """
 工具箱页
 工具入口列表与 MSIX、TCP 压制子页。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 

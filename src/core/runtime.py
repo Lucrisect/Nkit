@@ -1,6 +1,6 @@
 """运行环境：识别打包形态、取真实可执行文件，并提供 UAC 提权调用。
 
-Copyright (c) Lisselde_E
+Copyright (c) 2026 Lucrisect
 Licensed under the MIT License.
 """
 

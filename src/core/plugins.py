@@ -1,7 +1,7 @@
 """
 插件中心核心
 解析远程插件清单、下载校验安装包、记录本机安装状态，并经 UAC 助手写入受保护目录。
-Copyright (c) 2026 Lisselde_E <Lisselde.E@outlook.com>.
+Copyright (c) 2026 Lucrisect.
 Licensed under the GNU General Public License v3.0.
 """
 
